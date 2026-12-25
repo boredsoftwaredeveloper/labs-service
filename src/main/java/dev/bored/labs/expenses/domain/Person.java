@@ -6,6 +6,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.SequenceGenerator;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.Locale;
@@ -22,8 +23,10 @@ public class Person {
     /** The label the owner's own record starts with. */
     public static final String SELF_LABEL = "You";
 
+    /** From a sequence that hands out 50 ids at a time, so that rows are inserted in batches (see V20261225_3). */
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "person_ids")
+    @SequenceGenerator(name = "person_ids", sequenceName = "expenses.person_id_seq", allocationSize = 50)
     private Long id;
 
     @Column(name = "public_id", nullable = false, updatable = false)

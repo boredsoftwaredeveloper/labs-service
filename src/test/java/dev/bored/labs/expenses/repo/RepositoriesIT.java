@@ -14,6 +14,7 @@ import dev.bored.labs.expenses.domain.Settlement;
 import dev.bored.labs.expenses.domain.SplitType;
 import dev.bored.labs.support.AbstractIntegrationTest;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -212,6 +213,21 @@ class RepositoriesIT extends AbstractIntegrationTest {
         assertThat(member.isNew()).isFalse();
         assertThat(member.getId().groupId()).isEqualTo(group.getId());
         assertThat(member.getId().personId()).isEqualTo(asha.getId());
+    }
+
+    @Test
+    void rowsSavedInOneTransactionGetDistinctAscendingIdsFromTheSequenceAcrossSeveralBlocksOfFifty() {
+        UUID sub = fx.owner();
+        List<Long> ids = new ArrayList<>();
+
+        transactions.executeWithoutResult(status -> {
+            for (int i = 0; i < 120; i++) {
+                ids.add(people.save(Person.of(sub, "Person " + i, null)).getId());
+            }
+        });
+
+        assertThat(ids).doesNotHaveDuplicates().isSorted();
+        assertThat(people.countByOwnerSub(sub)).isEqualTo(120);
     }
 
     /** A group of one account with two members. */

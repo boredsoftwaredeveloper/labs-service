@@ -5,6 +5,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.SequenceGenerator;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -18,8 +19,10 @@ import java.util.UUID;
 @Table(schema = "expenses", name = "settlement")
 public class Settlement {
 
+    /** From a sequence that hands out 50 ids at a time, so that rows are inserted in batches (see V20261225_3). */
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "settlement_ids")
+    @SequenceGenerator(name = "settlement_ids", sequenceName = "expenses.settlement_id_seq", allocationSize = 50)
     private Long id;
 
     @Column(name = "public_id", nullable = false, updatable = false)

@@ -293,6 +293,19 @@ class MigrationIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void theIdsOfPeopleGroupsExpensesAndPaymentsComeFromSequencesThatStepByFifty() {
+        assertThat(jdbc.sql("SELECT sequencename || ':' || increment_by FROM pg_sequences WHERE schemaname = 'expenses' ORDER BY 1")
+                .query(String.class).list())
+                .containsExactly("expense_group_id_seq:50", "expense_id_seq:50", "person_id_seq:50", "settlement_id_seq:50");
+
+        UUID sub = fx.owner();
+        long first = fx.person(sub, "Asha");
+        long second = fx.person(sub, "Ben");
+
+        assertThat(second - first).as("a row inserted without an id takes it from the sequence").isEqualTo(50);
+    }
+
+    @Test
     void aSplitInsertedWithoutThemHasNoValueAndPositionZero() {
         Shared shared = shared();
 
