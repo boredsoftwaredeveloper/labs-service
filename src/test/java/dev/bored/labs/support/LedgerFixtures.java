@@ -51,11 +51,16 @@ public class LedgerFixtures {
     }
 
     public void split(UUID sub, long group, long expense, long person, long owedMinor) {
+        split(sub, group, expense, person, owedMinor, null, 0);
+    }
+
+    /** A split with the value that was sent for the person and the person's place in the list that was sent. */
+    public void split(UUID sub, long group, long expense, long person, long owedMinor, Long value, int position) {
         jdbc.sql("""
-                        INSERT INTO expenses.expense_split (owner_sub, group_id, expense_id, person_id, owed_minor)
-                        VALUES (:sub, :group, :expense, :person, :owed)""")
+                        INSERT INTO expenses.expense_split (owner_sub, group_id, expense_id, person_id, owed_minor, split_value, position)
+                        VALUES (:sub, :group, :expense, :person, :owed, :value, :position)""")
                 .param("sub", sub).param("group", group).param("expense", expense).param("person", person)
-                .param("owed", owedMinor).update();
+                .param("owed", owedMinor).param("value", value).param("position", position).update();
     }
 
     public long settlement(UUID sub, long group, long from, long to, long amountMinor) {
