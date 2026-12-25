@@ -1,0 +1,220 @@
+package dev.bored.labs.common.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.bored.labs.expenses.limits.Limits;
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockFilterChain;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+class BodySizeLimitFilterTest {
+
+    private static final int LIMIT = 16;
+    private static final String PATH = "/api/v1/expenses/people";
+
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final BodySizeLimitFilter filter =
+            new BodySizeLimitFilter(new Limits(200, 50, 30, LIMIT), new JsonErrors(mapper));
+
+    private static byte[] bytes(int length) {
+        return "x".repeat(length).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static MockHttpServletRequest request(String method, String path, byte[] body) {
+        MockHttpServletRequest request = new MockHttpServletRequest(method, path);
+        request.setContent(body);
+        return request;
+    }
+
+    private MockHttpServletResponse run(MockHttpServletRequest request, MockFilterChain chain) throws Exception {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, chain);
+        return response;
+    }
+
+    private void assertRefusedAsTooLarge(MockHttpServletResponse response, MockFilterChain chain) throws Exception {
+        JsonNode body = mapper.readTree(response.getContentAsString());
+        assertThat(response.getStatus()).isEqualTo(413);
+        assertThat(response.getContentType()).startsWith("application/json");
+        assertThat(body.get("status").asInt()).isEqualTo(413);
+        assertThat(body.get("error").asText()).isEqualTo("Payload Too Large");
+        assertThat(body.get("message").asText()).isEqualTo("The request is too large.");
+        assertThat(body.get("path").asText()).isEqualTo(PATH);
+        assertThat(body.hasNonNull("timestamp")).isTrue();
+        assertThat(chain.getRequest()).as("the request must not go on").isNull();
+    }
+
+    /** A request that never declares a length, like a chunked one, and counts the bytes read from its body. */
+    private static final class ChunkedRequest extends MockHttpServletRequest {
+
+        final AtomicInteger bytesRead = new AtomicInteger();
+        private final byte[] body;
+
+        ChunkedRequest(byte[] body) {
+            super("POST", PATH);
+            this.body = body;
+        }
+
+        @Override
+        public long getContentLengthLong() {
+            return -1;
+        }
+
+        @Override
+        public ServletInputStream getInputStream() {
+            ByteArrayInputStream source = new ByteArrayInputStream(body);
+            return new ServletInputStream() {
+                @Override
+                public int read() {
+                    int next = source.read();
+                    if (next >= 0) {
+                        bytesRead.incrementAndGet();
+                    }
+                    return next;
+                }
+
+                @Override
+                public boolean isFinished() {
+                    return false;
+                }
+
+                @Override
+                public boolean isReady() {
+                    return true;
+                }
+
+                @Override
+                public void setReadListener(ReadListener listener) {
+                }
+            };
+        }
+    }
+
+    @Test
+    void aBodyUnderTheLimitGoesOnAndCanBeReadAgain() throws Exception {
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse response = run(request("PUT", PATH, bytes(10)), chain);
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        HttpServletRequest forwarded = (HttpServletRequest) chain.getRequest();
+        assertThat(forwarded.getContentLength()).isEqualTo(10);
+        assertThat(forwarded.getContentLengthLong()).isEqualTo(10);
+        assertThat(forwarded.getInputStream().readAllBytes()).isEqualTo(bytes(10));
+    }
+
+    @Test
+    void aBodyExactlyAtTheLimitGoesOn() throws Exception {
+        MockFilterChain chain = new MockFilterChain();
+
+        run(request("POST", PATH, bytes(LIMIT)), chain);
+
+        assertThat(chain.getRequest()).isNotNull();
+    }
+
+    @Test
+    void aBodyOneByteOverTheLimitIsRefused() throws Exception {
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse response = run(request("POST", PATH, bytes(LIMIT + 1)), chain);
+
+        assertRefusedAsTooLarge(response, chain);
+    }
+
+    @Test
+    void aDeclaredLengthOverTheLimitIsRefusedWithoutReadingTheBody() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", PATH) {
+            @Override
+            public long getContentLengthLong() {
+                return 1_000_000;
+            }
+
+            @Override
+            public ServletInputStream getInputStream() {
+                throw new AssertionError("the body must not be read");
+            }
+        };
+        MockFilterChain chain = new MockFilterChain();
+
+        assertRefusedAsTooLarge(run(request, chain), chain);
+    }
+
+    @Test
+    void aBodyWithNoDeclaredLengthIsCheckedByReadingAtMostOneByteOverTheLimit() throws Exception {
+        ChunkedRequest request = new ChunkedRequest(bytes(1_000_000));
+        MockFilterChain chain = new MockFilterChain();
+
+        assertRefusedAsTooLarge(run(request, chain), chain);
+        assertThat(request.bytesRead).hasValue(LIMIT + 1);
+    }
+
+    @Test
+    void aSmallBodyWithNoDeclaredLengthGoesOn() throws Exception {
+        MockFilterChain chain = new MockFilterChain();
+
+        run(new ChunkedRequest(bytes(5)), chain);
+
+        assertThat(((HttpServletRequest) chain.getRequest()).getInputStream().readAllBytes()).hasSize(5);
+    }
+
+    @Test
+    void theReplayedBodyCanBeReadAsTextInTheDeclaredCharacterSet() throws Exception {
+        MockHttpServletRequest request = request("POST", PATH, "caf\u00e9".getBytes(StandardCharsets.ISO_8859_1));
+        request.setCharacterEncoding("ISO-8859-1");
+        MockFilterChain chain = new MockFilterChain();
+
+        run(request, chain);
+
+        assertThat(((HttpServletRequest) chain.getRequest()).getReader().readLine()).isEqualTo("caf\u00e9");
+    }
+
+    @Test
+    void theReplayedStreamReportsItsStateAndRefusesAsynchronousReads() throws Exception {
+        MockFilterChain chain = new MockFilterChain();
+        run(request("POST", PATH, bytes(2)), chain);
+
+        ServletInputStream stream = ((HttpServletRequest) chain.getRequest()).getInputStream();
+
+        assertThat(stream.isReady()).isTrue();
+        assertThat(stream.isFinished()).isFalse();
+        assertThat(stream.read()).isEqualTo('x');
+        assertThat(stream.read(new byte[4], 0, 4)).isEqualTo(1);
+        assertThat(stream.isFinished()).isTrue();
+        assertThatThrownBy(() -> stream.setReadListener(null)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void requestsThatHaveNoBodyOrAreOutsideTheFeatureAreLeftAlone() throws Exception {
+        for (MockHttpServletRequest request : new MockHttpServletRequest[] {
+                request("GET", PATH, bytes(LIMIT + 1)),
+                request("DELETE", PATH + "/7c9e2d41", bytes(LIMIT + 1)),
+                request("POST", "/api/v1/apps", bytes(LIMIT + 1)),
+                request("POST", "/api/v1/expenses", bytes(LIMIT + 1))}) {
+            MockFilterChain chain = new MockFilterChain();
+
+            MockHttpServletResponse response = run(request, chain);
+
+            assertThat(response.getStatus()).as(request.getRequestURI()).isEqualTo(200);
+            assertThat(chain.getRequest()).as(request.getRequestURI()).isSameAs(request);
+        }
+    }
+
+    @Test
+    void anEmptyBodyGoesOn() throws Exception {
+        MockFilterChain chain = new MockFilterChain();
+
+        run(request("PUT", PATH + "/members", new byte[0]), chain);
+
+        assertThat(chain.getRequest()).isNotNull();
+    }
+}
