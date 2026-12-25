@@ -1,7 +1,7 @@
 package dev.bored.labs.expenses.service;
 
 import dev.bored.labs.expenses.logic.Cursor;
-import dev.bored.labs.expenses.query.GroupQueries;
+import dev.bored.labs.expenses.repo.GroupRepository;
 import dev.bored.labs.expenses.web.Dtos.CurrencyTotal;
 import dev.bored.labs.expenses.web.Dtos.GroupSummaryDto;
 import dev.bored.labs.expenses.web.Dtos.MeDto;
@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 
 /** The home screen in two reads: the owner's profile, and every group with the owner's balance in it. */
@@ -19,13 +20,13 @@ import org.springframework.stereotype.Service;
 public class OverviewService {
 
     private final ProfileService profile;
-    private final GroupQueries groupQueries;
+    private final GroupRepository groups;
 
     public OverviewDto overview(UUID sub) {
         MeDto me = profile.me(sub);
-        List<GroupSummaryDto> groups = groupQueries.page(sub, Cursor.FIRST_PAGE, Cursor.MAX_LIMIT).stream()
+        List<GroupSummaryDto> summaries = groups.findPage(sub, Cursor.FIRST_PAGE, Limit.of(Cursor.MAX_LIMIT)).stream()
                 .map(GroupService::summary).toList();
-        return new OverviewDto(me, groups, totals(groups));
+        return new OverviewDto(me, summaries, totals(summaries));
     }
 
     /**

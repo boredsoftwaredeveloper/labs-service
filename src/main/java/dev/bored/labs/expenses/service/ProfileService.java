@@ -2,7 +2,8 @@ package dev.bored.labs.expenses.service;
 
 import dev.bored.labs.expenses.domain.Person;
 import dev.bored.labs.expenses.logic.Currencies;
-import dev.bored.labs.expenses.query.OverviewQueries;
+import dev.bored.labs.expenses.repo.LedgerOwnerRepository;
+import dev.bored.labs.expenses.repo.LedgerOwnerRepository.MeRow;
 import dev.bored.labs.expenses.repo.PersonRepository;
 import dev.bored.labs.expenses.web.Dtos.MeDto;
 import dev.bored.labs.expenses.web.Dtos.MeUpdateRequest;
@@ -16,12 +17,12 @@ import org.springframework.stereotype.Service;
 public class ProfileService {
 
     private final LedgerOwners ledger;
-    private final OverviewQueries queries;
+    private final LedgerOwnerRepository owners;
     private final PersonRepository people;
 
     /** The preferences; the first call creates the ledger and the owner's own record, labelled "You". */
     public MeDto me(UUID sub) {
-        OverviewQueries.MeRow me = ledger.read(sub, () -> queries.me(sub));
+        MeRow me = ledger.read(sub, () -> owners.findMe(sub));
         return new MeDto(me.selfPersonId(), me.label(), me.defaultCurrency());
     }
 

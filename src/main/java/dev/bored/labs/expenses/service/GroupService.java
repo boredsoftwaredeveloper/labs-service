@@ -6,14 +6,15 @@ import dev.bored.labs.expenses.domain.Person;
 import dev.bored.labs.expenses.limits.Limits;
 import dev.bored.labs.expenses.logic.Currencies;
 import dev.bored.labs.expenses.logic.Cursor;
-import dev.bored.labs.expenses.query.BalanceQueries;
-import dev.bored.labs.expenses.query.GroupQueries;
-import dev.bored.labs.expenses.query.GroupQueries.GroupHead;
-import dev.bored.labs.expenses.query.GroupQueries.GroupRow;
-import dev.bored.labs.expenses.query.GroupQueries.MemberRow;
+import dev.bored.labs.expenses.repo.ExpenseRepository;
+import dev.bored.labs.expenses.repo.ExpenseSplitRepository;
 import dev.bored.labs.expenses.repo.GroupMemberRepository;
+import dev.bored.labs.expenses.repo.GroupMemberRepository.MemberRow;
 import dev.bored.labs.expenses.repo.GroupRepository;
+import dev.bored.labs.expenses.repo.GroupRepository.GroupRow;
+import dev.bored.labs.expenses.repo.MemberNetRepository;
 import dev.bored.labs.expenses.repo.PersonRepository;
+import dev.bored.labs.expenses.repo.SettlementRepository;
 import dev.bored.labs.expenses.web.Dtos.GroupCreateRequest;
 import dev.bored.labs.expenses.web.Dtos.GroupDetailDto;
 import dev.bored.labs.expenses.web.Dtos.GroupPage;
@@ -26,37 +27,39 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 
 /**
  * Groups and their members. A group and a person are only ever found through the owner, so another account's id is
- * answered like an unknown one. Reads are plain SQL; writes run under the account's ledger lock, with every read of the
- * write done before its first change.
+ * answered like an unknown one. Writes run under the account's ledger lock.
  */
 @Service
 @RequiredArgsConstructor
 public class GroupService {
 
     private final LedgerOwners ledger;
-    private final GroupQueries queries;
-    private final BalanceQueries balances;
     private final GroupRepository groups;
     private final PersonRepository people;
     private final GroupMemberRepository members;
+    private final MemberNetRepository memberNets;
+    private final ExpenseRepository expenses;
+    private final ExpenseSplitRepository splits;
+    private final SettlementRepository settlements;
     private final Limits limits;
 
     /** A page of group summaries, newest first. */
     public GroupPage list(UUID sub, String before, Integer limit) {
         long beforeId = Cursor.decode(before);
         int size = Cursor.pageSize(limit);
-        Cursor.Page<GroupSummaryDto> page =
-                Cursor.page(queries.page(sub, beforeId, size + 1), size, GroupRow::id, GroupService::summary);
+        Cursor.Page<GroupSummaryDto> page = Cursor.page(groups.findPage(sub, beforeId, Limit.of(size + 1)), size,
+                GroupRow::id, GroupService::summary);
         return new GroupPage(page.items(), page.nextBefore());
     }
 
     public GroupDetailDto get(UUID sub, UUID groupId) {
-        GroupHead head = queries.group(sub, groupId).orElseThrow(Problems::groupNotFound);
-        return detail(head.publicId(), head.name(), head.currency(), head.version(), queries.members(sub, head.id()));
+        ExpenseGroup group = groups.findByOwnerSubAndPublicId(sub, groupId).orElseThrow(Problems::groupNotFound);
+        return detail(group, members.findMembers(sub, group.getId()));
     }
 
     /** Creates the group with the owner's own person and the listed people as members. */
@@ -95,10 +98,10 @@ public class GroupService {
             if (group.getVersion() != request.version()) {
                 throw Problems.staleVersion();
             }
-            if (!group.getCurrency().equals(currency) && queries.hasExpensesOrSettlements(sub, group.getId())) {
+            if (!group.getCurrency().equals(currency) && hasExpensesOrSettlements(sub, group.getId())) {
                 throw Problems.currencyLocked();
             }
-            List<MemberRow> memberRows = queries.members(sub, group.getId());
+            List<MemberRow> memberRows = members.findMembers(sub, group.getId());
             group.update(request.name(), currency);
             groups.saveAndFlush(group);
             return detail(group, memberRows);
@@ -109,7 +112,7 @@ public class GroupService {
     public void delete(UUID sub, UUID groupId, boolean force) {
         ledger.run(sub, owner -> {
             ExpenseGroup group = groups.findByOwnerSubAndPublicId(sub, groupId).orElseThrow(Problems::groupNotFound);
-            if (!force && balances.hasOpenBalance(sub, group.getId())) {
+            if (!force && memberNets.existsByOwnerSubAndGroupIdAndNetMinorNot(sub, group.getId(), 0L)) {
                 throw Problems.groupNotSettled();
             }
             groups.delete(group);
@@ -121,7 +124,7 @@ public class GroupService {
         return ledger.write(sub, owner -> {
             ExpenseGroup group = groups.findByOwnerSubAndPublicId(sub, groupId).orElseThrow(Problems::groupNotFound);
             Person person = people.findByOwnerSubAndPublicId(sub, personId).orElseThrow(Problems::personNotFound);
-            List<MemberRow> current = queries.members(sub, group.getId());
+            List<MemberRow> current = members.findMembers(sub, group.getId());
             if (current.stream().anyMatch(member -> member.personId() == person.getId())) {
                 return detail(group, current);
             }
@@ -141,7 +144,7 @@ public class GroupService {
         ledger.run(sub, owner -> {
             ExpenseGroup group = groups.findByOwnerSubAndPublicId(sub, groupId).orElseThrow(Problems::groupNotFound);
             Person person = people.findByOwnerSubAndPublicId(sub, personId).orElseThrow(Problems::personNotFound);
-            if (balances.hasActivity(sub, group.getId(), person.getId())) {
+            if (hasActivity(sub, group.getId(), person.getId())) {
                 throw Problems.memberHasActivity();
             }
             if (members.deleteByOwnerSubAndGroupIdAndPersonId(sub, group.getId(), person.getId()) == 0) {
@@ -150,8 +153,19 @@ public class GroupService {
         });
     }
 
+    private boolean hasExpensesOrSettlements(UUID sub, long groupId) {
+        return expenses.existsByOwnerSubAndGroupId(sub, groupId) || settlements.existsByOwnerSubAndGroupId(sub, groupId);
+    }
+
+    /** True when the person paid or shares an expense of the group, or sent or received a payment in it. */
+    private boolean hasActivity(UUID sub, long groupId, long personId) {
+        return expenses.existsByOwnerSubAndGroupIdAndPaidBy(sub, groupId, personId)
+                || splits.existsByOwnerSubAndGroupIdAndPersonId(sub, groupId, personId)
+                || settlements.existsInvolving(sub, groupId, personId);
+    }
+
     static GroupSummaryDto summary(GroupRow row) {
-        return new GroupSummaryDto(row.publicId(), row.name(), row.currency(), row.memberCount(), row.myBalanceMinor());
+        return new GroupSummaryDto(row.publicId(), row.name(), row.currency(), (int) row.memberCount(), row.myBalanceMinor());
     }
 
     private static GroupDetailDto detail(ExpenseGroup group, List<MemberRow> members) {

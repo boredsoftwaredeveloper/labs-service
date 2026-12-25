@@ -2,6 +2,7 @@ package dev.bored.labs.expenses.repo;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import dev.bored.labs.expenses.domain.Expense;
 import dev.bored.labs.expenses.domain.ExpenseGroup;
@@ -9,10 +10,14 @@ import dev.bored.labs.expenses.domain.ExpenseSplit;
 import dev.bored.labs.expenses.domain.ExpenseSplitId;
 import dev.bored.labs.expenses.domain.GroupMember;
 import dev.bored.labs.expenses.domain.LedgerOwner;
+import dev.bored.labs.expenses.domain.MemberNet;
+import dev.bored.labs.expenses.domain.MemberNetId;
 import dev.bored.labs.expenses.domain.Person;
 import dev.bored.labs.expenses.domain.Settlement;
 import dev.bored.labs.expenses.domain.SplitType;
 import dev.bored.labs.support.AbstractIntegrationTest;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +51,12 @@ class RepositoriesIT extends AbstractIntegrationTest {
 
     @Autowired
     private SettlementRepository settlements;
+
+    @Autowired
+    private MemberNetRepository memberNets;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     @Autowired
     private TransactionTemplate transactions;
@@ -340,6 +351,48 @@ class RepositoriesIT extends AbstractIntegrationTest {
                 expenses.findByOwnerSubAndGroupIdAndPublicId(goa.sub(), goa.group(), expense.getPublicId()).orElseThrow()));
         assertThat(splits.findAllByOwnerSubAndExpenseId(goa.sub(), expense.getId())).isEmpty();
         assertThat(expenses.findByOwnerSubAndGroupIdAndPublicId(goa.sub(), goa.group(), expense.getPublicId())).isEmpty();
+    }
+
+    @Test
+    void aBalanceReadInTheTransactionThatSavedAnExpenseSeesItBeforeItIsFlushed() {
+        Goa goa = goa();
+
+        List<GroupMemberRepository.MemberRow> rows = transactions.execute(status -> {
+            Expense expense = expenses.save(new Expense(goa.sub(), goa.group(), "Dinner", 10_001, goa.asha(),
+                    SplitType.EQUAL, LocalDate.of(2026, 12, 22)));
+            splits.saveAll(List.of(
+                    new ExpenseSplit(goa.sub(), goa.group(), expense.getId(), goa.asha(), 5_001, null, 0),
+                    new ExpenseSplit(goa.sub(), goa.group(), expense.getId(), goa.ben(), 5_000, null, 1)));
+            return members.findMembers(goa.sub(), goa.group());
+        });
+
+        assertThat(rows).extracting(GroupMemberRepository.MemberRow::personId, GroupMemberRepository.MemberRow::netMinor)
+                .containsExactly(tuple(goa.asha(), 5_000L), tuple(goa.ben(), -5_000L));
+    }
+
+    @Test
+    void theViewIsMappedAsAnEntityKeyedByGroupAndPerson() {
+        Goa goa = goa();
+        long dinner = fx.expense(goa.sub(), goa.group(), goa.asha(), 10_001);
+        fx.split(goa.sub(), goa.group(), dinner, goa.asha(), 5_001);
+        fx.split(goa.sub(), goa.group(), dinner, goa.ben(), 5_000);
+
+        assertThat(entityManager.find(MemberNet.class, new MemberNetId(goa.group(), goa.asha())).getNetMinor()).isEqualTo(5_000);
+        assertThat(entityManager.find(MemberNet.class, new MemberNetId(goa.group(), goa.ben())).getNetMinor()).isEqualTo(-5_000);
+    }
+
+    @Test
+    void aGroupIsSettledUpWhenNoMemberIsOwedOrOwesAnything() {
+        Goa goa = goa();
+        assertThat(memberNets.existsByOwnerSubAndGroupIdAndNetMinorNot(goa.sub(), goa.group(), 0L)).isFalse();
+
+        long expense = fx.expense(goa.sub(), goa.group(), goa.asha(), 100);
+        fx.split(goa.sub(), goa.group(), expense, goa.ben(), 100);
+        assertThat(memberNets.existsByOwnerSubAndGroupIdAndNetMinorNot(goa.sub(), goa.group(), 0L)).isTrue();
+        assertThat(memberNets.existsByOwnerSubAndGroupIdAndNetMinorNot(fx.owner(), goa.group(), 0L)).isFalse();
+
+        fx.settlement(goa.sub(), goa.group(), goa.ben(), goa.asha(), 100);
+        assertThat(memberNets.existsByOwnerSubAndGroupIdAndNetMinorNot(goa.sub(), goa.group(), 0L)).isFalse();
     }
 
     @Test

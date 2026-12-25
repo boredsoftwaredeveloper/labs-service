@@ -44,8 +44,7 @@ public class LedgerOwners {
     }
 
     /**
-     * Runs {@code work} in a transaction that holds the account's lock. Reads of the work that go through
-     * {@code JdbcClient} must come before its first entity change, which is not flushed before them.
+     * Runs {@code work} in a transaction that holds the account's lock.
      *
      * @throws ConflictException when the ledger could not be created either, because another request is at it
      */

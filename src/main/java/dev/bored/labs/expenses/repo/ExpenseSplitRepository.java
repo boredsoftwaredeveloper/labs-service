@@ -10,6 +10,8 @@ public interface ExpenseSplitRepository extends Repository<ExpenseSplit, Expense
 
     List<ExpenseSplit> findAllByOwnerSubAndExpenseId(UUID ownerSub, Long expenseId);
 
+    boolean existsByOwnerSubAndGroupIdAndPersonId(UUID ownerSub, Long groupId, Long personId);
+
     /** One batch for all of them: the splits have assigned keys. */
     <S extends ExpenseSplit> Iterable<S> saveAll(Iterable<S> splits);
 
