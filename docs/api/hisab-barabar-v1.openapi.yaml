@@ -1,0 +1,1912 @@
+openapi: 3.1.0
+info:
+  title: Hisab Barabar API
+  version: 1.0.0
+  summary: Expense sharing for friends and groups. Private to the signed-in owner, integers on the wire.
+  description: |
+    Hisab Barabar is a Splitwise-style expense splitter. Every record belongs to one signed-in account: people, groups,
+    expenses and payments are the owner's own private records, never a shared directory. Guests keep their data in the
+    browser and use two anonymous, stateless calculator endpoints (tag Guest).
+
+    The URL prefix `/api/v1/expenses` stays because it names the labs-service feature, not the brand. The reasoning behind
+    this contract is in `docs/adr/0001-hisab-barabar-architecture.md`. This file covers phase 1, the signed-in ledger and
+    the guest calculators; report links, statement emails, person links and shared groups are added by later packages.
+
+    ## Conventions
+
+    - **Ids** are UUID strings. A foreign or unknown id is answered with 404, so ids cannot be probed.
+    - **Money** is an integer in minor units (paise, cents) in fields named `*Minor`; the group carries its ISO 4217
+      currency. An amount is positive and at most 100000000000. Balances (`netMinor`) are signed: positive means owed to
+      the person, negative means owed by the person. The server never parses decimals.
+    - **Percent** is basis points, an integer from 0 to 10000 (100% is 10000). **Shares** are integers.
+    - **Dates** are `YYYY-MM-DD`. Timestamps are RFC 3339 in UTC.
+    - **Edits** are PUT; there is no PATCH anywhere. Groups and expenses carry `version`: send the one you read, a stale
+      one is 409.
+    - **Lists** are keyset-paged: `limit` and `before` in, `{items, nextBefore}` out.
+    - **Errors** share one body, `{status, error, message, timestamp, path}`: the common-lib envelope.
+    - **Limits** are listed in `x-limits` and enforced by the server. A body over the size limit is 413; an account that
+      is already at a count limit gets 409.
+
+    ## Authentication
+
+    Signed-in calls use the gateway session cookie `__Host-SESSION`. Unsafe methods (POST, PUT, DELETE) also need the
+    CSRF header whose name and value come from `GET https://api.boredsoftwaredeveloper.xyz/csrf`, and an allowed Origin.
+    The two Guest operations need no session (`security: []`) but still need the CSRF header and the Origin.
+
+    ## How owed amounts are rounded
+
+    Owed amounts are whole minor units and always add up to `amountMinor`.
+
+    - EXACT: owed is the given value, and the values must add up to `amountMinor`.
+    - EQUAL, PERCENT and SHARES use largest-remainder rounding. A participant's weight is 1 (EQUAL), the basis points
+      (PERCENT, which must add up to 10000) or the share count (SHARES, at least one above 0). W is the sum of the weights.
+      1. base = floor(amountMinor * weight / W) for each participant.
+      2. leftover = amountMinor - sum(base); it is smaller than the number of participants.
+      3. Rank participants by remainder = (amountMinor * weight) mod W, largest first. Equal remainders keep the order of
+         `splits`, so the earlier participant wins.
+      4. The first `leftover` participants in that ranking get one extra minor unit.
+
+    Worked examples for every split type are on `POST /groups/{groupId}/expenses` and `POST /guest/split`.
+servers:
+  - url: https://api.boredsoftwaredeveloper.xyz/api/v1/expenses
+    description: Production, through the API gateway.
+tags:
+  - name: Overview
+    description: The home screen in one call.
+  - name: Profile
+    description: The owner's ledger preferences. Never account identity.
+  - name: People
+    description: The owner's own records of the people they split with.
+  - name: Groups
+    description: Groups and their members.
+  - name: Expenses
+    description: Expenses in a group, split equally, by exact amounts, by percent or by shares.
+  - name: Settlements
+    description: Payments between two members of a group.
+  - name: Balances
+    description: Who owes whom, per person across groups and inside one group.
+  - name: Activity
+    description: A cross-group feed of expenses and payments, newest first.
+  - name: Data
+    description: Export, import and delete everything the account owns.
+  - name: Guest
+    description: Anonymous, stateless calculators for guest mode. No session; nothing is stored or logged.
+security:
+  - sessionCookie: []
+x-limits:
+  signedIn:
+    people: 200
+    groups: 50
+    membersPerGroup: 30
+    expensesPerOwner: 5000
+    expensesPerGroup: 1000
+    settlementsPerOwner: 2000
+    maxBodyBytes: 16384 # 16 KB, every signed-in request
+  guest:
+    maxBodyBytes: 32768 # 32 KB, every guest call
+    people: 15
+    groups: 5
+    membersPerGroup: 15
+    expenses: 150 # across the whole ledger
+    settlements: 75 # across the whole ledger
+  maxAmountMinor: 100000000000
+  maxLength:
+    personName: 60
+    groupName: 60
+    expenseDescription: 100
+    email: 254 # optional
+    ref: 40 # guest refs
+  list:
+    defaultLimit: 50
+    maxLimit: 200
+  split:
+    basisPointsTotal: 10000 # PERCENT values add up to this
+    maxShares: 1000000 # per participant; keeps amount x shares inside 63 bits
+paths:
+  /overview:
+    get:
+      operationId: getOverview
+      tags: [Overview]
+      summary: Get the home screen in one call
+      description: |
+        The owner's profile, a summary of every group and the owner's totals per currency. Groups are bounded by the
+        account limit (50), so they are not paged here.
+      responses:
+        '200':
+          description: The home screen.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Overview'}
+              example:
+                me: {selfPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, label: You, defaultCurrency: INR}
+                groups:
+                  - {id: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18, name: Goa trip, currency: INR, memberCount: 3, myBalanceMinor: 524}
+                totals:
+                  - {currency: INR, owedToMeMinor: 524, iOweMinor: 0}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /me:
+    get:
+      operationId: getMe
+      tags: [Profile]
+      summary: Get the owner's ledger preferences
+      description: |
+        Ledger preferences only, never account identity: no email, no account name, no flags. The first call creates the
+        owner's own person record, labelled "You". `defaultCurrency` is null until the owner chooses one.
+      responses:
+        '200':
+          description: The owner's preferences.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+              example: {selfPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, label: You, defaultCurrency: null}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    put:
+      operationId: updateMe
+      tags: [Profile]
+      summary: Replace the owner's label and default currency
+      description: |
+        Replaces both fields. `label` is the name of the owner's own person record. There is no `version` here: the record
+        has a single writer and the last write wins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MeUpdate'}
+            example: {label: Asha, defaultCurrency: INR}
+      responses:
+        '200':
+          description: The updated preferences.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+              example: {selfPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, label: Asha, defaultCurrency: INR}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /people:
+    get:
+      operationId: listPeople
+      tags: [People]
+      summary: List the owner's people
+      description: |
+        The owner's own person records, newest first, including the owner's own record (`isSelf`). An email address is
+        never returned in full: `emailMasked` keeps the first character of the local part and the domain, and only the
+        owner sees it.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Before'
+      responses:
+        '200':
+          description: One page of people.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PersonPage'}
+              example:
+                items:
+                  - {id: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, name: Chen, isSelf: false}
+                  - {id: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, name: Ben, emailMasked: 'b***@example.com', isSelf: false}
+                  - {id: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha, isSelf: true}
+                nextBefore: null
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    post:
+      operationId: createPerson
+      tags: [People]
+      summary: Add a person
+      description: |
+        Adds a person to the owner's own address book. This operation and `PUT /people/{personId}` are the only ones in this
+        contract that accept a contact email. The account holds at most 200 people; the owner's own record counts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PersonInput'}
+            example: {name: Ben, email: ben@example.com}
+      responses:
+        '201':
+          description: The new person.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Person'}
+              example: {id: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, name: Ben, emailMasked: 'b***@example.com', isSelf: false}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The account already holds 200 people."}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /people/balances:
+    get:
+      operationId: getPeopleBalances
+      tags: [Balances]
+      summary: Get every person's net balance per currency
+      description: |
+        For each of the owner's people, the net balance per currency summed over the groups the person belongs to. Positive
+        means the person is owed, negative means the person owes. It replaces the old `/friends` list. A person who is in no
+        group has an empty `byCurrency`. Bounded by the account limit (200 people), so it is not paged.
+      responses:
+        '200':
+          description: One entry per person.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PeopleBalances'}
+              example:
+                people:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, byCurrency: [{currency: INR, netMinor: 524}]}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, byCurrency: [{currency: INR, netMinor: -524}]}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, byCurrency: [{currency: INR, netMinor: 0}]}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /people/{personId}:
+    parameters:
+      - $ref: '#/components/parameters/PersonId'
+    put:
+      operationId: updatePerson
+      tags: [People]
+      summary: Replace a person's name and email
+      description: |
+        Replaces `name`. Because the server never returns a full address, `email` is handled like this: leave it out to keep
+        the stored one, send `null` to remove it, send an address to replace it. The owner's own record (`isSelf`) is changed
+        with `PUT /me`; here it answers 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PersonInput'}
+            example: {name: Ben K}
+      responses:
+        '200':
+          description: The updated person.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Person'}
+              example: {id: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, name: Ben K, emailMasked: 'b***@example.com', isSelf: false}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The id is the owner's own record. Use PUT /me."}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    delete:
+      operationId: deletePerson
+      tags: [People]
+      summary: Delete a person
+      description: |
+        Deletes the person. It answers 409 while the person is a member of any group (remove them from the groups first) and
+        for the owner's own record.
+      responses:
+        '204': {description: The person is deleted.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The person is still in a group, or is the owner's own record."}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /groups:
+    get:
+      operationId: listGroups
+      tags: [Groups]
+      summary: List the owner's groups
+      description: |
+        Group summaries, newest first. `myBalanceMinor` is the net balance of the owner's own person record in the group
+        (0 when that record is not a member).
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Before'
+      responses:
+        '200':
+          description: One page of group summaries.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupSummaryPage'}
+              example:
+                items:
+                  - {id: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18, name: Goa trip, currency: INR, memberCount: 3, myBalanceMinor: 524}
+                nextBefore: null
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    post:
+      operationId: createGroup
+      tags: [Groups]
+      summary: Create a group
+      description: |
+        Creates an empty group with no members. Add people with `PUT /groups/{groupId}/members/{personId}`. The account
+        holds at most 50 groups.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GroupCreate'}
+            example: {name: Goa trip, currency: INR}
+      responses:
+        '201':
+          description: The new group.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupDetail'}
+              example: {id: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18, name: Goa trip, currency: INR, memberCount: 0, myBalanceMinor: 0, version: 0, members: []}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The account already holds 50 groups."}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /groups/{groupId}:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      operationId: getGroup
+      tags: [Groups]
+      summary: Get a group with its members
+      description: |
+        The summary plus the `version` to send back when editing, and the members. A member carries a person id and a name,
+        never an email.
+      responses:
+        '200':
+          description: The group.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupDetail'}
+              example:
+                id: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18
+                name: Goa trip
+                currency: INR
+                memberCount: 3
+                myBalanceMinor: 524
+                version: 2
+                members:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, name: Ben}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, name: Chen}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    put:
+      operationId: updateGroup
+      tags: [Groups]
+      summary: Replace a group's name and currency
+      description: |
+        Replaces `name` and `currency`. Send the `version` you read: a stale one is 409. The currency can only change while
+        the group has no expenses and no settlements; otherwise it is 409. Adding and removing members does not change the
+        version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GroupUpdate'}
+            example: {name: Goa trip 2026, currency: INR, version: 2}
+      responses:
+        '200':
+          description: The updated group, with its new `version`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupDetail'}
+              example:
+                id: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18
+                name: Goa trip 2026
+                currency: INR
+                memberCount: 3
+                myBalanceMinor: 524
+                version: 3
+                members:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, name: Ben}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, name: Chen}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The version is stale, or the currency cannot change because the group has expenses or settlements."}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    delete:
+      operationId: deleteGroup
+      tags: [Groups]
+      summary: Delete a group
+      description: |
+        Without `force` this answers 409 unless the group is settled up, which means every net balance is zero. With
+        `force=true` the group is deleted anyway, together with its expenses and settlements. The people in it are not
+        deleted.
+      parameters:
+        - $ref: '#/components/parameters/Force'
+      responses:
+        '204': {description: The group is deleted.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The group is not settled up. Repeat with force=true to delete it anyway."}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /groups/{groupId}/members/{personId}:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/PersonId'
+    put:
+      operationId: addGroupMember
+      tags: [Groups]
+      summary: Add a person to a group
+      description: |
+        Idempotent: adding someone who is already a member changes nothing and answers 200. A group holds at most 30
+        members; adding a 31st answers 409. The request has no body.
+      responses:
+        '200':
+          description: The group with its current members.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupDetail'}
+              example:
+                id: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18
+                name: Goa trip
+                currency: INR
+                memberCount: 1
+                myBalanceMinor: 0
+                version: 0
+                members:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The group already has 30 members."}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    delete:
+      operationId: removeGroupMember
+      tags: [Groups]
+      summary: Remove a person from a group
+      description: |
+        Answers 404 when the person is not a member. Answers 409 while the person has expenses or payments in the group:
+        as payer or participant of an expense, or as sender or receiver of a settlement.
+      responses:
+        '204': {description: The person is no longer a member.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The person still has expenses or payments in this group."}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /groups/{groupId}/expenses:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      operationId: listExpenses
+      tags: [Expenses]
+      summary: List a group's expenses
+      description: Newest first, by `date` and then by creation. Keyset-paged with `limit` and `before`.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Before'
+      responses:
+        '200':
+          description: One page of expenses.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ExpensePage'}
+              example:
+                items:
+                  - id: 6f2a8e05-b3d1-4947-a8c6-7e9d0b4c5a21
+                    version: 0
+                    description: Scooter rental
+                    amountMinor: 10000
+                    paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+                    splitType: SHARES
+                    date: '2026-12-24'
+                    splits:
+                      - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 1, owedMinor: 1429}
+                      - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 2, owedMinor: 2857}
+                      - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 4, owedMinor: 5714}
+                nextBefore: eyJwIjoxfQ
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    post:
+      operationId: createExpense
+      tags: [Expenses]
+      summary: Add an expense
+      description: |
+        The server computes `owedMinor` for every participant (see "How owed amounts are rounded") and keeps the `value` you
+        sent, so an edit can reopen the expense faithfully. These rules answer 400 when broken:
+
+        - `paidByPersonId` and every `splits[].personId` are members of the group, each person appears once in `splits`, and
+          `splits` is not empty (at most 30, the member limit).
+        - `value` is null or left out for EQUAL; the owed amount for EXACT, and the values add up to `amountMinor`; basis
+          points for PERCENT, and they add up to 10000; an integer from 0 to 1000000 for SHARES, with at least one above 0.
+
+        A person id that is unknown or belongs to another account is 404, like an id in the path. The account holds at most
+        5000 expenses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExpenseInput'}
+            examples:
+              equal: {$ref: '#/components/examples/ExpenseEqualRequest'}
+              exact: {$ref: '#/components/examples/ExpenseExactRequest'}
+              percent: {$ref: '#/components/examples/ExpensePercentRequest'}
+              shares: {$ref: '#/components/examples/ExpenseSharesRequest'}
+      responses:
+        '201':
+          description: The new expense, with the owed amounts the server computed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Expense'}
+              examples:
+                equal: {$ref: '#/components/examples/ExpenseEqualResponse'}
+                exact: {$ref: '#/components/examples/ExpenseExactResponse'}
+                percent: {$ref: '#/components/examples/ExpensePercentResponse'}
+                shares: {$ref: '#/components/examples/ExpenseSharesResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The account already holds 5000 expenses."}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /groups/{groupId}/expenses/{expenseId}:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/ExpenseId'
+    put:
+      operationId: updateExpense
+      tags: [Expenses]
+      summary: Replace an expense
+      description: |
+        Replaces the whole expense with the same rules as adding one, plus the `version` you read. A stale `version` is 409:
+        reload and try again. The owed amounts are recomputed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExpenseUpdate'}
+            example:
+              description: Dinner at the beach shack (tip included)
+              amountMinor: 10001
+              paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+              splitType: EQUAL
+              date: '2026-12-22'
+              splits:
+                - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: null}
+                - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: null}
+                - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: null}
+              version: 0
+      responses:
+        '200':
+          description: The updated expense, with its new `version`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Expense'}
+              example:
+                id: 9a3f6c20-d581-47be-8c94-1e7b5d2a0c63
+                version: 1
+                description: Dinner at the beach shack (tip included)
+                amountMinor: 10001
+                paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+                splitType: EQUAL
+                date: '2026-12-22'
+                splits:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: null, owedMinor: 3334}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: null, owedMinor: 3334}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: null, owedMinor: 3333}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The version is stale: the expense was changed after you read it."}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    delete:
+      operationId: deleteExpense
+      tags: [Expenses]
+      summary: Delete an expense
+      responses:
+        '204': {description: The expense is deleted.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /groups/{groupId}/settlements:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      operationId: listSettlements
+      tags: [Settlements]
+      summary: List a group's settlements
+      description: Newest first, by `date` and then by creation. Keyset-paged with `limit` and `before`.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Before'
+      responses:
+        '200':
+          description: One page of settlements.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SettlementPage'}
+              example:
+                items:
+                  - {id: 1f7d3a85-c4e9-4602-a8b1-9d5e2c0f7a34, fromPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, toPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, amountMinor: 4381, date: '2026-12-25'}
+                nextBefore: null
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+    post:
+      operationId: createSettlement
+      tags: [Settlements]
+      summary: Record a payment between two members
+      description: |
+        `fromPersonId` paid `toPersonId`. Both must be members of the group and different from each other (400 otherwise). A
+        settlement cannot be edited: delete the wrong one and record a new one. The account holds at most 2000 settlements.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SettlementInput'}
+            example: {fromPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, toPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, amountMinor: 4381, date: '2026-12-25'}
+      responses:
+        '201':
+          description: The recorded settlement.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settlement'}
+              example: {id: 1f7d3a85-c4e9-4602-a8b1-9d5e2c0f7a34, fromPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, toPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, amountMinor: 4381, date: '2026-12-25'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The account already holds 2000 settlements."}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /groups/{groupId}/settlements/{settlementId}:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/SettlementId'
+    delete:
+      operationId: deleteSettlement
+      tags: [Settlements]
+      summary: Delete a settlement
+      responses:
+        '204': {description: The settlement is deleted.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /groups/{groupId}/balances:
+    parameters:
+      - $ref: '#/components/parameters/GroupId'
+    get:
+      operationId: getGroupBalances
+      tags: [Balances]
+      summary: Get a group's balances and the ways to settle up
+      description: |
+        `balances` is the net balance of each member (positive is owed, negative owes; they add up to 0). `simplified` is a
+        short list of payments that settles everyone: the true minimum while at most 18 members have a balance, a greedy
+        pairing of the biggest creditor and debtor beyond that. `original` is who owes whom without simplifying; debts between
+        the same two people are netted against each other. A transfer reads "`fromPersonId` pays `toPersonId`". Computed on
+        read, never cached. Bounded by the member limit (30), so it is not paged.
+      responses:
+        '200':
+          description: The group's balances.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupBalances'}
+              example:
+                currency: INR
+                balances:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, netMinor: 524}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, netMinor: -524}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, netMinor: 0}
+                simplified:
+                  - {fromPersonId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, toPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, amountMinor: 524}
+                original:
+                  - {fromPersonId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, toPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, amountMinor: 1333}
+                  - {fromPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, toPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, amountMinor: 1333}
+                  - {fromPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, toPersonId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, amountMinor: 809}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /activity:
+    get:
+      operationId: listActivity
+      tags: [Activity]
+      summary: List recent expenses and payments across all groups
+      description: |
+        Newest first, by `date` and then by creation. `limit` is capped at 200. For an expense, `paidBy` paid it and
+        `myPositionMinor` is what it means for the owner: positive means the owner lent, negative means the owner owes, null
+        means the owner is not involved. For a payment, `paidBy` paid `to`.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Before'
+      responses:
+        '200':
+          description: One page of activity.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ActivityPage'}
+              example:
+                items:
+                  - type: PAYMENT
+                    id: 1f7d3a85-c4e9-4602-a8b1-9d5e2c0f7a34
+                    groupId: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18
+                    groupName: Goa trip
+                    currency: INR
+                    description: null
+                    amountMinor: 4381
+                    paidBy: {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, name: Chen}
+                    to: {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha}
+                    date: '2026-12-25'
+                    createdAt: '2026-12-25T10:02:11Z'
+                    myPositionMinor: null
+                  - type: EXPENSE
+                    id: 6f2a8e05-b3d1-4947-a8c6-7e9d0b4c5a21
+                    groupId: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18
+                    groupName: Goa trip
+                    currency: INR
+                    description: Scooter rental
+                    amountMinor: 10000
+                    paidBy: {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha}
+                    to: null
+                    date: '2026-12-24'
+                    createdAt: '2026-12-24T09:15:30Z'
+                    myPositionMinor: 8571
+                nextBefore: null
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /export:
+    get:
+      operationId: exportLedger
+      tags: [Data]
+      summary: Export everything the account owns
+      description: |
+        Returns one `LedgerExport` v1 document: the owner's people, groups, expenses and settlements. `POST /import` takes the
+        same document. A full email address is never exported; people carry `emailMasked` only. The document is as large as
+        the ledger, which the account limits bound.
+      responses:
+        '200':
+          description: The ledger.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LedgerExport'}
+              examples:
+                goa: {$ref: '#/components/examples/LedgerExportGoa'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /import:
+    post:
+      operationId: importLedger
+      tags: [Data]
+      summary: Import a ledger export
+      description: |
+        Takes the `LedgerExport` v1 document of `GET /export`, for example a guest's ledger after signing in. Nothing that
+        exists is changed or removed: the import only adds. It is revalidated from scratch with the rules of the individual
+        operations and applied all or nothing:
+
+        - Every id in the document is only a local key; fresh ids are generated.
+        - `emailMasked` is ignored, so an import never sets an email address. `owedMinor` is recomputed from the splits.
+        - The person marked `isSelf` stands for the owner's own record and is not created again. At most one may be marked.
+        - The account limits are checked against the totals after the import.
+
+        A document that breaks a rule or a limit by itself is 400; one that would push the account past a limit is 409. The
+        signed-in body limit of 16 KB applies.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LedgerExport'}
+            examples:
+              goa: {$ref: '#/components/examples/LedgerExportGoa'}
+      responses:
+        '201':
+          description: What the import added.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ImportResult'}
+              example: {peopleCreated: 2, groupsCreated: 1, expensesCreated: 4, settlementsCreated: 1}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The import would push the account past a limit."}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /data:
+    delete:
+      operationId: deleteAllData
+      tags: [Data]
+      summary: Delete everything the account owns
+      description: |
+        Hard-deletes every record the account owns: people (the owner's own record included), groups, expenses and
+        settlements, and in later phases links, shares and report snapshots. It cannot be undone. The next call starts a
+        fresh, empty ledger.
+      responses:
+        '204': {description: Everything is deleted.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /guest/split:
+    post:
+      operationId: guestSplit
+      tags: [Guest]
+      summary: Calculate the owed amounts of one expense
+      security: []
+      description: |
+        Anonymous and stateless. It applies the rules of a signed-in expense's `splits`, with a `ref` (a label the client
+        chooses: up to 40 characters from `A-Za-z0-9_-`, unique within the call) in place of a person id. `owed` comes back in
+        the order of `splits` and always adds up to `amountMinor`. Nothing is stored and the body is never logged.
+
+        No session is needed, but the CSRF header and an allowed Origin are, and the gateway rate-limits per IP address (429
+        with `Retry-After`). Guest limits (`x-limits.guest`): body 32 KB, at most 15 splits.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GuestSplitRequest'}
+            examples:
+              equal: {$ref: '#/components/examples/GuestSplitEqualRequest'}
+              exact: {$ref: '#/components/examples/GuestSplitExactRequest'}
+              percent: {$ref: '#/components/examples/GuestSplitPercentRequest'}
+              shares: {$ref: '#/components/examples/GuestSplitSharesRequest'}
+      responses:
+        '200':
+          description: The owed amount of every participant.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuestSplitResponse'}
+              examples:
+                equal: {$ref: '#/components/examples/GuestSplitEqualResponse'}
+                exact: {$ref: '#/components/examples/GuestSplitExactResponse'}
+                percent: {$ref: '#/components/examples/GuestSplitPercentResponse'}
+                shares: {$ref: '#/components/examples/GuestSplitSharesResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /guest/compute:
+    post:
+      operationId: guestCompute
+      tags: [Guest]
+      summary: Calculate balances, simplified debts and totals for a guest ledger
+      security: []
+      description: |
+        Anonymous and stateless. The browser sends its whole ledger by ref and gets back every number the screens show.
+        `selfRef` is the guest's own person. Every expense lists the owed amount per ref (as returned by `POST /guest/split`)
+        and the amounts must add up to `amountMinor`. `paidByRef` and every split ref must be in the group's `memberRefs`,
+        and every member ref in `people`. Person refs are unique, and so are group refs. Balances, transfers and per-person
+        nets follow the conventions of `GET /groups/{groupId}/balances` and `GET /people/balances`; `totals` follow
+        `GET /overview`.
+
+        An empty ledger (`people` and `groups` both empty) is valid; the widget sends one when the popup opens, to warm the
+        service. Guest limits (`x-limits.guest`): body 32 KB; 15 people; 5 groups; 15 members per group; 150 expenses and 75
+        settlements across the whole ledger. Nothing is stored and the body is never logged. No session is needed, but the
+        CSRF header and an allowed Origin are, and the gateway rate-limits per IP address (429 with `Retry-After`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GuestComputeRequest'}
+            examples:
+              ledger: {$ref: '#/components/examples/GuestComputeGoaRequest'}
+              empty: {$ref: '#/components/examples/GuestComputeEmptyRequest'}
+      responses:
+        '200':
+          description: Balances, transfers, per-person nets and totals.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuestComputeResponse'}
+              examples:
+                ledger: {$ref: '#/components/examples/GuestComputeGoaResponse'}
+                empty: {$ref: '#/components/examples/GuestComputeEmptyResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-SESSION
+      description: |
+        The gateway session cookie, set when the user signs in at https://boredsoftwaredeveloper.xyz and sent by the browser
+        with credentials. The gateway relays the user's access token to labs; clients never handle it.
+
+        Unsafe methods (POST, PUT, DELETE) also need the CSRF header: its name and its value come from
+        `GET https://api.boredsoftwaredeveloper.xyz/csrf`. A missing or stale token is refused by the gateway with 403;
+        fetch a fresh one and retry once. The request must also come from an allowed Origin.
+  parameters:
+    GroupId:
+      name: groupId
+      in: path
+      required: true
+      description: The group's id. An unknown id, or one that belongs to another account, is 404.
+      schema: {$ref: '#/components/schemas/Uuid'}
+    PersonId:
+      name: personId
+      in: path
+      required: true
+      description: A person's id. An unknown id, or one that belongs to another account, is 404.
+      schema: {$ref: '#/components/schemas/Uuid'}
+    ExpenseId:
+      name: expenseId
+      in: path
+      required: true
+      description: An expense's id. An unknown id, or one that belongs to another account, is 404.
+      schema: {$ref: '#/components/schemas/Uuid'}
+    SettlementId:
+      name: settlementId
+      in: path
+      required: true
+      description: A settlement's id. An unknown id, or one that belongs to another account, is 404.
+      schema: {$ref: '#/components/schemas/Uuid'}
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size, from 1 to 200; the default is 50. A value outside that range is capped into it, not rejected.
+      schema: {type: integer, default: 50}
+    Before:
+      name: before
+      in: query
+      required: false
+      description: |
+        Opaque cursor. Leave it out for the first page; for the next page send the `nextBefore` of the previous page
+        unchanged. A cursor that cannot be decoded is 400.
+      schema: {$ref: '#/components/schemas/Cursor'}
+    Force:
+      name: force
+      in: query
+      required: false
+      description: Delete the group even though it is not settled up.
+      schema: {type: boolean, default: false}
+  headers:
+    RetryAfter:
+      description: Seconds to wait before the next try.
+      schema: {type: integer, minimum: 0}
+  responses:
+    BadRequest:
+      description: |
+        The request is malformed or breaks a validation rule: a bad id, limit or cursor, a length, a split that does not add
+        up, a person who is not a member of the group.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {status: 400, error: Bad Request, message: "The amounts add up to 11000 but the expense is 12000.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18/expenses}
+    Unauthorized:
+      description: There is no valid session. It is missing, expired or was revoked; sign in again.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {status: 401, error: Unauthorized, message: "Sign in to continue.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/overview}
+    NotFound:
+      description: The id is unknown or belongs to another account. The two cases look the same.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {status: 404, error: Not Found, message: "That group does not exist.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18}
+    Conflict:
+      description: |
+        The request conflicts with the current state: a stale `version`, a delete or removal blocked by existing data, or an
+        account already at a count limit (see `x-limits`). `message` says which.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {status: 409, error: Conflict, message: "This was changed after you read it. Reload and try again.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18}
+    PayloadTooLarge:
+      description: The body is over the size limit (16 KB for signed-in calls, 32 KB for guest calls; see `x-limits`).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {status: 413, error: Payload Too Large, message: "The request is too large.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/guest/compute}
+    TooManyRequests:
+      description: Too many requests. The gateway limits clients, and anonymous guest calls per IP address. Wait for `Retry-After` seconds.
+      headers:
+        Retry-After: {$ref: '#/components/headers/RetryAfter'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {status: 429, error: Too Many Requests, message: "Too many requests. Try again shortly.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/guest/compute}
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      description: A random UUID.
+      examples: [7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307]
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+      description: ISO 4217 code in upper case. An unknown code is rejected with 400.
+      examples: [INR]
+    LocalDate:
+      type: string
+      format: date
+      description: A calendar date, `YYYY-MM-DD`. A date outside the window the server accepts is 400.
+      examples: ['2026-12-25']
+    AmountMinor:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 100000000000
+      description: A positive amount in minor units (paise, cents), at most 100000000000.
+      examples: [10001]
+    OwedMinor:
+      type: integer
+      format: int64
+      minimum: 0
+      maximum: 100000000000
+      description: What a person owes, in minor units. Zero is allowed.
+      examples: [3334]
+    NetMinor:
+      type: integer
+      format: int64
+      description: A signed balance in minor units. Positive means owed to the person, negative means owed by the person.
+      examples: [-524]
+    Version:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Optimistic-lock counter. Send back the value you read; it changes with every successful edit.
+      examples: [3]
+    Cursor:
+      type: string
+      minLength: 1
+      maxLength: 200
+      description: An opaque paging cursor. Never build or parse one.
+      examples: [eyJwIjoxfQ]
+    NextBefore:
+      type: [string, 'null']
+      minLength: 1
+      maxLength: 200
+      description: The `before` value for the next page, or null on the last page.
+    Ref:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,40}$'
+      description: A label the guest client chooses, 1 to 40 characters from `A-Za-z0-9_-`.
+      examples: [asha]
+    PlainText:
+      type: string
+      pattern: '^(?=.*\S)[^\u0000-\u001F\u007F-\u009F]+$'
+      description: Text with no control characters and at least one character that is not white space.
+    PersonName:
+      description: A person's name, or the owner's own label. 1 to 60 characters, no control characters, not blank.
+      allOf:
+        - $ref: '#/components/schemas/PlainText'
+        - {minLength: 1, maxLength: 60}
+      examples: [Asha]
+    GroupName:
+      description: A group's name. 1 to 60 characters, no control characters, not blank.
+      allOf:
+        - $ref: '#/components/schemas/PlainText'
+        - {minLength: 1, maxLength: 60}
+      examples: [Goa trip]
+    ExpenseDescription:
+      description: What the expense was for. 1 to 100 characters, no control characters, not blank.
+      allOf:
+        - $ref: '#/components/schemas/PlainText'
+        - {minLength: 1, maxLength: 100}
+      examples: [Dinner at the beach shack]
+    Email:
+      type: string
+      format: email
+      maxLength: 254
+      description: A contact email address, at most 254 characters. It is never returned in full.
+      examples: [ben@example.com]
+    SplitType:
+      type: string
+      enum: [EQUAL, EXACT, PERCENT, SHARES]
+      description: |
+        How an expense is divided. EQUAL: everyone listed pays the same share. EXACT: each `value` is what that person owes.
+        PERCENT: each `value` is a share in basis points. SHARES: each `value` is a share count. Rounding is described in
+        "How owed amounts are rounded".
+    SplitValue:
+      type: [integer, 'null']
+      format: int64
+      minimum: 0
+      maximum: 100000000000
+      description: |
+        Null, or left out, for EQUAL. For EXACT, the amount in minor units that the person owes. For PERCENT, basis points
+        from 0 to 10000. For SHARES, an integer from 0 to 1000000. The rules that depend on `splitType` answer 400.
+    Error:
+      type: object
+      description: The one error body of every labs response, the common-lib envelope.
+      required: [status, error, message, timestamp, path]
+      properties:
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+          description: The HTTP status code.
+          examples: [404]
+        error:
+          type: string
+          description: The HTTP reason phrase.
+          examples: [Not Found]
+        message:
+          type: string
+          description: What went wrong, safe to show to the user. It never carries tokens or another person's data.
+          examples: [That group does not exist.]
+        timestamp:
+          type: string
+          format: date-time
+          description: When the error happened, as an RFC 3339 instant in UTC.
+        path:
+          type: string
+          description: The request path.
+          examples: [/api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18]
+    Me:
+      type: object
+      description: The owner's ledger preferences. No account identity.
+      required: [selfPersonId, label, defaultCurrency]
+      properties:
+        selfPersonId:
+          $ref: '#/components/schemas/Uuid'
+          description: The id of the owner's own person record (`isSelf` in `GET /people`).
+        label:
+          $ref: '#/components/schemas/PersonName'
+          description: The name of the owner's own person record. It defaults to "You".
+        defaultCurrency:
+          description: The currency the owner prefers for new groups, or null until one is chosen.
+          oneOf:
+            - $ref: '#/components/schemas/Currency'
+            - type: 'null'
+    MeUpdate:
+      type: object
+      required: [label, defaultCurrency]
+      properties:
+        label: {$ref: '#/components/schemas/PersonName'}
+        defaultCurrency: {$ref: '#/components/schemas/Currency'}
+    Person:
+      type: object
+      description: One of the owner's people. Only the owner ever sees it.
+      required: [id, name, isSelf]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        name: {$ref: '#/components/schemas/PersonName'}
+        emailMasked:
+          type: string
+          maxLength: 254
+          description: |
+            Present only when the person has an email: the first character of the local part, three asterisks, then the
+            domain. The full address is never returned.
+          examples: ['b***@example.com']
+        isSelf:
+          type: boolean
+          description: True for the owner's own record. It is changed with `PUT /me` and cannot be deleted.
+    PersonInput:
+      type: object
+      required: [name]
+      properties:
+        name: {$ref: '#/components/schemas/PersonName'}
+        email:
+          description: |
+            Optional contact email. Left out: keep the stored address (none, on POST). Null: remove it. A string: set or
+            replace it.
+          oneOf:
+            - $ref: '#/components/schemas/Email'
+            - type: 'null'
+    PersonRef:
+      type: object
+      description: A person as other records show them, with an id and a name and never an email.
+      required: [personId, name]
+      properties:
+        personId: {$ref: '#/components/schemas/Uuid'}
+        name: {$ref: '#/components/schemas/PersonName'}
+    PersonPage:
+      type: object
+      required: [items, nextBefore]
+      properties:
+        items: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/Person'}}
+        nextBefore: {$ref: '#/components/schemas/NextBefore'}
+    CurrencyNet:
+      type: object
+      required: [currency, netMinor]
+      properties:
+        currency: {$ref: '#/components/schemas/Currency'}
+        netMinor: {$ref: '#/components/schemas/NetMinor'}
+    PersonBalance:
+      type: object
+      required: [personId, byCurrency]
+      properties:
+        personId: {$ref: '#/components/schemas/Uuid'}
+        byCurrency:
+          type: array
+          description: One entry per currency of the groups the person belongs to, zero included.
+          items: {$ref: '#/components/schemas/CurrencyNet'}
+    PeopleBalances:
+      type: object
+      required: [people]
+      properties:
+        people:
+          type: array
+          maxItems: 200
+          items: {$ref: '#/components/schemas/PersonBalance'}
+    CurrencyTotal:
+      type: object
+      description: The owner's position in one currency, summed over the groups in that currency.
+      required: [currency, owedToMeMinor, iOweMinor]
+      properties:
+        currency: {$ref: '#/components/schemas/Currency'}
+        owedToMeMinor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The sum, over the groups, of the owner's positive net balances.
+        iOweMinor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The sum, over the groups, of the owner's negative net balances, as a positive number.
+    Overview:
+      type: object
+      required: [me, groups, totals]
+      properties:
+        me: {$ref: '#/components/schemas/Me'}
+        groups:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/GroupSummary'}
+        totals:
+          type: array
+          description: One entry per currency of the owner's groups.
+          items: {$ref: '#/components/schemas/CurrencyTotal'}
+    GroupSummary:
+      type: object
+      required: [id, name, currency, memberCount, myBalanceMinor]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        name: {$ref: '#/components/schemas/GroupName'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        memberCount: {type: integer, minimum: 0, maximum: 30}
+        myBalanceMinor:
+          $ref: '#/components/schemas/NetMinor'
+          description: The net balance of the owner's own person record in this group (0 when it is not a member).
+    GroupDetail:
+      description: A group summary plus the `version` to send back when editing, and the members.
+      allOf:
+        - $ref: '#/components/schemas/GroupSummary'
+        - type: object
+          required: [version, members]
+          properties:
+            version: {$ref: '#/components/schemas/Version'}
+            members:
+              type: array
+              maxItems: 30
+              items: {$ref: '#/components/schemas/PersonRef'}
+    GroupCreate:
+      type: object
+      required: [name, currency]
+      properties:
+        name: {$ref: '#/components/schemas/GroupName'}
+        currency: {$ref: '#/components/schemas/Currency'}
+    GroupUpdate:
+      type: object
+      required: [name, currency, version]
+      properties:
+        name: {$ref: '#/components/schemas/GroupName'}
+        currency:
+          $ref: '#/components/schemas/Currency'
+          description: It can only change while the group has no expenses and no settlements.
+        version: {$ref: '#/components/schemas/Version'}
+    GroupSummaryPage:
+      type: object
+      required: [items, nextBefore]
+      properties:
+        items: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/GroupSummary'}}
+        nextBefore: {$ref: '#/components/schemas/NextBefore'}
+    SplitInput:
+      type: object
+      required: [personId]
+      properties:
+        personId: {$ref: '#/components/schemas/Uuid'}
+        value: {$ref: '#/components/schemas/SplitValue'}
+    ExpenseSplit:
+      type: object
+      required: [personId, value, owedMinor]
+      properties:
+        personId: {$ref: '#/components/schemas/Uuid'}
+        value:
+          $ref: '#/components/schemas/SplitValue'
+          description: The value that was sent, kept so an edit can reopen the expense faithfully.
+        owedMinor:
+          $ref: '#/components/schemas/OwedMinor'
+          description: What the person owes, as computed by the server.
+    ExpenseInput:
+      type: object
+      required: [description, amountMinor, paidByPersonId, splitType, date, splits]
+      properties:
+        description: {$ref: '#/components/schemas/ExpenseDescription'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        paidByPersonId: {$ref: '#/components/schemas/Uuid'}
+        splitType: {$ref: '#/components/schemas/SplitType'}
+        date: {$ref: '#/components/schemas/LocalDate'}
+        splits:
+          type: array
+          minItems: 1
+          maxItems: 30
+          description: The participants in list order; the order breaks rounding ties.
+          items: {$ref: '#/components/schemas/SplitInput'}
+    ExpenseUpdate:
+      description: An expense input plus the `version` that was read.
+      allOf:
+        - $ref: '#/components/schemas/ExpenseInput'
+        - type: object
+          required: [version]
+          properties:
+            version: {$ref: '#/components/schemas/Version'}
+    Expense:
+      type: object
+      required: [id, version, description, amountMinor, paidByPersonId, splitType, date, splits]
+      properties:
+        id: {$ref: '#/components/schemas/Uuid'}
+        version: {$ref: '#/components/schemas/Version'}
+        description: {$ref: '#/components/schemas/ExpenseDescription'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        paidByPersonId: {$ref: '#/components/schemas/Uuid'}
+        splitType: {$ref: '#/components/schemas/SplitType'}
+        date: {$ref: '#/components/schemas/LocalDate'}
+        splits:
+          type: array
+          maxItems: 30
+          items: {$ref: '#/components/schemas/ExpenseSplit'}
+    ExpensePage:
+      type: object
+      required: [items, nextBefore]
+      properties:
+        items: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/Expense'}}
+        nextBefore: {$ref: '#/components/schemas/NextBefore'}
+    SettlementInput:
+      type: object
+      required: [fromPersonId, toPersonId, amountMinor, date]
+      properties:
+        fromPersonId:
+          $ref: '#/components/schemas/Uuid'
+          description: Who paid.
+        toPersonId:
+          $ref: '#/components/schemas/Uuid'
+          description: Who received the payment. Different from `fromPersonId`.
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        date: {$ref: '#/components/schemas/LocalDate'}
+    Settlement:
+      allOf:
+        - $ref: '#/components/schemas/SettlementInput'
+        - type: object
+          required: [id]
+          properties:
+            id: {$ref: '#/components/schemas/Uuid'}
+    SettlementPage:
+      type: object
+      required: [items, nextBefore]
+      properties:
+        items: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/Settlement'}}
+        nextBefore: {$ref: '#/components/schemas/NextBefore'}
+    Transfer:
+      type: object
+      description: "`fromPersonId` pays `toPersonId` `amountMinor`."
+      required: [fromPersonId, toPersonId, amountMinor]
+      properties:
+        fromPersonId: {$ref: '#/components/schemas/Uuid'}
+        toPersonId: {$ref: '#/components/schemas/Uuid'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+    MemberBalance:
+      type: object
+      required: [personId, netMinor]
+      properties:
+        personId: {$ref: '#/components/schemas/Uuid'}
+        netMinor: {$ref: '#/components/schemas/NetMinor'}
+    GroupBalances:
+      type: object
+      required: [currency, balances, simplified, original]
+      properties:
+        currency: {$ref: '#/components/schemas/Currency'}
+        balances:
+          type: array
+          maxItems: 30
+          description: One entry per member. The amounts add up to 0.
+          items: {$ref: '#/components/schemas/MemberBalance'}
+        simplified:
+          type: array
+          description: A short list of payments that settles everyone.
+          items: {$ref: '#/components/schemas/Transfer'}
+        original:
+          type: array
+          description: Who owes whom without simplifying; debts between the same two people are netted.
+          items: {$ref: '#/components/schemas/Transfer'}
+    ActivityItem:
+      type: object
+      required: [type, id, groupId, groupName, currency, description, amountMinor, paidBy, to, date, createdAt, myPositionMinor]
+      properties:
+        type:
+          type: string
+          enum: [EXPENSE, PAYMENT]
+        id:
+          $ref: '#/components/schemas/Uuid'
+          description: The expense id or the settlement id.
+        groupId: {$ref: '#/components/schemas/Uuid'}
+        groupName: {$ref: '#/components/schemas/GroupName'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        description:
+          description: The expense description. Null for a payment.
+          oneOf:
+            - $ref: '#/components/schemas/ExpenseDescription'
+            - type: 'null'
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        paidBy: {$ref: '#/components/schemas/PersonRef'}
+        to:
+          description: Who received the payment. Null for an expense.
+          oneOf:
+            - $ref: '#/components/schemas/PersonRef'
+            - type: 'null'
+        date: {$ref: '#/components/schemas/LocalDate'}
+        createdAt:
+          type: string
+          format: date-time
+        myPositionMinor:
+          description: |
+            For an expense, what it means for the owner: positive means the owner lent, negative means the owner owes. Null
+            when the owner is not involved, and for a payment.
+          oneOf:
+            - $ref: '#/components/schemas/NetMinor'
+            - type: 'null'
+    ActivityPage:
+      type: object
+      required: [items, nextBefore]
+      properties:
+        items: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/ActivityItem'}}
+        nextBefore: {$ref: '#/components/schemas/NextBefore'}
+    LedgerGroup:
+      type: object
+      required: [name, currency, memberIds, expenses, settlements]
+      properties:
+        name: {$ref: '#/components/schemas/GroupName'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        memberIds:
+          type: array
+          maxItems: 30
+          uniqueItems: true
+          description: Ids from `people`.
+          items: {$ref: '#/components/schemas/Uuid'}
+        expenses:
+          type: array
+          maxItems: 5000
+          items: {$ref: '#/components/schemas/ExpenseInput'}
+        settlements:
+          type: array
+          maxItems: 2000
+          items: {$ref: '#/components/schemas/SettlementInput'}
+    LedgerExport:
+      type: object
+      description: |
+        The `LedgerExport` v1 document that `GET /export` returns and `POST /import` accepts. Inside it, `memberIds`,
+        `paidByPersonId`, `splits[].personId`, `fromPersonId` and `toPersonId` refer to `people[].id`. Expenses and
+        settlements use the same input shapes as the operations that create them, so an import goes through the normal rules.
+      required: [format, formatVersion, people, groups]
+      properties:
+        format:
+          type: string
+          const: LedgerExport
+        formatVersion:
+          type: integer
+          const: 1
+        exportedAt:
+          type: string
+          format: date-time
+          description: When the export was made. Ignored on import.
+        people:
+          type: array
+          maxItems: 200
+          items: {$ref: '#/components/schemas/Person'}
+        groups:
+          type: array
+          maxItems: 50
+          items: {$ref: '#/components/schemas/LedgerGroup'}
+    ImportResult:
+      type: object
+      required: [peopleCreated, groupsCreated, expensesCreated, settlementsCreated]
+      properties:
+        peopleCreated: {type: integer, minimum: 0}
+        groupsCreated: {type: integer, minimum: 0}
+        expensesCreated: {type: integer, minimum: 0}
+        settlementsCreated: {type: integer, minimum: 0}
+    GuestOwed:
+      type: object
+      required: [ref, owedMinor]
+      properties:
+        ref: {$ref: '#/components/schemas/Ref'}
+        owedMinor: {$ref: '#/components/schemas/OwedMinor'}
+    GuestSplitInput:
+      type: object
+      required: [ref]
+      properties:
+        ref: {$ref: '#/components/schemas/Ref'}
+        value: {$ref: '#/components/schemas/SplitValue'}
+    GuestSplitRequest:
+      type: object
+      required: [currency, amountMinor, splitType, splits]
+      properties:
+        currency: {$ref: '#/components/schemas/Currency'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        splitType: {$ref: '#/components/schemas/SplitType'}
+        splits:
+          type: array
+          minItems: 1
+          maxItems: 15
+          description: The participants in list order. Each `ref` appears once.
+          items: {$ref: '#/components/schemas/GuestSplitInput'}
+    GuestSplitResponse:
+      type: object
+      required: [owed]
+      properties:
+        owed:
+          type: array
+          description: In the order of `splits`.
+          items: {$ref: '#/components/schemas/GuestOwed'}
+    GuestPerson:
+      type: object
+      required: [ref]
+      properties:
+        ref: {$ref: '#/components/schemas/Ref'}
+    GuestExpense:
+      type: object
+      required: [paidByRef, amountMinor, splits]
+      properties:
+        paidByRef: {$ref: '#/components/schemas/Ref'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        splits:
+          type: array
+          minItems: 1
+          maxItems: 15
+          description: The owed amount per participant, each ref once. They add up to `amountMinor`.
+          items: {$ref: '#/components/schemas/GuestOwed'}
+    GuestSettlement:
+      type: object
+      required: [fromRef, toRef, amountMinor]
+      properties:
+        fromRef:
+          $ref: '#/components/schemas/Ref'
+          description: Who paid.
+        toRef:
+          $ref: '#/components/schemas/Ref'
+          description: Who received the payment. Different from `fromRef`.
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+    GuestGroup:
+      type: object
+      required: [ref, currency, memberRefs, expenses, settlements]
+      properties:
+        ref: {$ref: '#/components/schemas/Ref'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        memberRefs:
+          type: array
+          maxItems: 15
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Ref'}
+        expenses:
+          type: array
+          maxItems: 150
+          description: At most 150 across the whole ledger.
+          items: {$ref: '#/components/schemas/GuestExpense'}
+        settlements:
+          type: array
+          maxItems: 75
+          description: At most 75 across the whole ledger.
+          items: {$ref: '#/components/schemas/GuestSettlement'}
+    GuestComputeRequest:
+      type: object
+      required: [selfRef, people, groups]
+      properties:
+        selfRef:
+          $ref: '#/components/schemas/Ref'
+          description: The guest's own person. It must be one of `people`, unless `people` is empty.
+        people:
+          type: array
+          maxItems: 15
+          items: {$ref: '#/components/schemas/GuestPerson'}
+        groups:
+          type: array
+          maxItems: 5
+          items: {$ref: '#/components/schemas/GuestGroup'}
+    GuestTransfer:
+      type: object
+      description: "`fromRef` pays `toRef` `amountMinor`."
+      required: [fromRef, toRef, amountMinor]
+      properties:
+        fromRef: {$ref: '#/components/schemas/Ref'}
+        toRef: {$ref: '#/components/schemas/Ref'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+    GuestMemberBalance:
+      type: object
+      required: [ref, netMinor]
+      properties:
+        ref: {$ref: '#/components/schemas/Ref'}
+        netMinor: {$ref: '#/components/schemas/NetMinor'}
+    GuestGroupResult:
+      type: object
+      required: [ref, balances, simplified, original]
+      properties:
+        ref: {$ref: '#/components/schemas/Ref'}
+        balances:
+          type: array
+          items: {$ref: '#/components/schemas/GuestMemberBalance'}
+        simplified:
+          type: array
+          items: {$ref: '#/components/schemas/GuestTransfer'}
+        original:
+          type: array
+          items: {$ref: '#/components/schemas/GuestTransfer'}
+    GuestPersonResult:
+      type: object
+      required: [ref, byCurrency]
+      properties:
+        ref: {$ref: '#/components/schemas/Ref'}
+        byCurrency:
+          type: array
+          items: {$ref: '#/components/schemas/CurrencyNet'}
+    GuestComputeResponse:
+      type: object
+      required: [groups, people, totals]
+      properties:
+        groups:
+          type: array
+          items: {$ref: '#/components/schemas/GuestGroupResult'}
+        people:
+          type: array
+          items: {$ref: '#/components/schemas/GuestPersonResult'}
+        totals:
+          type: array
+          items: {$ref: '#/components/schemas/CurrencyTotal'}
+  examples:
+    ExpenseEqualRequest:
+      summary: EQUAL, 10001 shared by three
+      description: |
+        Weights are 1, 1, 1, so W = 3. Each base is floor(10001 / 3) = 3333, which sums to 9999 and leaves 2. All remainders
+        are 10001 mod 3 = 2, so they tie and the first two participants in list order get the extra unit: 3334, 3334, 3333.
+      value:
+        description: Dinner at the beach shack
+        amountMinor: 10001
+        paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+        splitType: EQUAL
+        date: '2026-12-22'
+        splits:
+          - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: null}
+          - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: null}
+          - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: null}
+    ExpenseEqualResponse:
+      summary: EQUAL, owed 3334, 3334 and 3333
+      value:
+        id: 9a3f6c20-d581-47be-8c94-1e7b5d2a0c63
+        version: 0
+        description: Dinner at the beach shack
+        amountMinor: 10001
+        paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+        splitType: EQUAL
+        date: '2026-12-22'
+        splits:
+          - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: null, owedMinor: 3334}
+          - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: null, owedMinor: 3334}
+          - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: null, owedMinor: 3333}
+    ExpenseExactRequest:
+      summary: EXACT, 12000 as 7000, 3000 and 2000
+      description: |
+        The values add up to the amount: 7000 + 3000 + 2000 = 12000. Nothing is rounded; the owed amounts are the values.
+      value:
+        description: Taxi to the airport
+        amountMinor: 12000
+        paidByPersonId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54
+        splitType: EXACT
+        date: '2026-12-23'
+        splits:
+          - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 7000}
+          - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 3000}
+          - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 2000}
+    ExpenseExactResponse:
+      summary: EXACT, owed 7000, 3000 and 2000
+      value:
+        id: 2e6b9d14-f0a7-4c83-b5e1-8a4d7c3f9026
+        version: 0
+        description: Taxi to the airport
+        amountMinor: 12000
+        paidByPersonId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54
+        splitType: EXACT
+        date: '2026-12-23'
+        splits:
+          - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 7000, owedMinor: 7000}
+          - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 3000, owedMinor: 3000}
+          - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 2000, owedMinor: 2000}
+    ExpensePercentRequest:
+      summary: PERCENT, 9999 at 3334, 3333 and 3333 basis points
+      description: |
+        The basis points add up to 10000: 3334 + 3333 + 3333, so W = 10000. 9999 x 3334 = 33336666 gives base 3333 and
+        remainder 6666. 9999 x 3333 = 33326667 gives base 3332 and remainder 6667, twice. The bases sum to 9997, which leaves
+        2. The two largest remainders (6667) win the extra units: 3333, 3333, 3333.
+      value:
+        description: Hotel
+        amountMinor: 9999
+        paidByPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72
+        splitType: PERCENT
+        date: '2026-12-23'
+        splits:
+          - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 3334}
+          - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 3333}
+          - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 3333}
+    ExpensePercentResponse:
+      summary: PERCENT, owed 3333, 3333 and 3333
+      value:
+        id: c18d5f73-04b9-4a26-9e57-3b0a6d8e1f45
+        version: 0
+        description: Hotel
+        amountMinor: 9999
+        paidByPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72
+        splitType: PERCENT
+        date: '2026-12-23'
+        splits:
+          - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 3334, owedMinor: 3333}
+          - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 3333, owedMinor: 3333}
+          - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 3333, owedMinor: 3333}
+    ExpenseSharesRequest:
+      summary: SHARES 1, 2 and 4 of 10000
+      description: |
+        The shares add up to 7, so W = 7. 10000 x 1 gives base 1428 and remainder 4. 10000 x 2 gives base 2857 and remainder
+        1. 10000 x 4 gives base 5714 and remainder 2. The bases sum to 9999, which leaves 1. The largest remainder (4) wins
+        it: 1429, 2857, 5714.
+      value:
+        description: Scooter rental
+        amountMinor: 10000
+        paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+        splitType: SHARES
+        date: '2026-12-24'
+        splits:
+          - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 1}
+          - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 2}
+          - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 4}
+    ExpenseSharesResponse:
+      summary: SHARES, owed 1429, 2857 and 5714
+      value:
+        id: 6f2a8e05-b3d1-4947-a8c6-7e9d0b4c5a21
+        version: 0
+        description: Scooter rental
+        amountMinor: 10000
+        paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+        splitType: SHARES
+        date: '2026-12-24'
+        splits:
+          - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 1, owedMinor: 1429}
+          - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 2, owedMinor: 2857}
+          - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 4, owedMinor: 5714}
+    GuestSplitEqualRequest:
+      summary: EQUAL, 10001 shared by three
+      description: The same numbers as the signed-in EQUAL example, so the owed amounts are 3334, 3334 and 3333.
+      value:
+        currency: INR
+        amountMinor: 10001
+        splitType: EQUAL
+        splits: [{ref: asha, value: null}, {ref: ben, value: null}, {ref: chen, value: null}]
+    GuestSplitEqualResponse:
+      summary: EQUAL, owed 3334, 3334 and 3333
+      value:
+        owed: [{ref: asha, owedMinor: 3334}, {ref: ben, owedMinor: 3334}, {ref: chen, owedMinor: 3333}]
+    GuestSplitExactRequest:
+      summary: EXACT, 12000 as 7000, 3000 and 2000
+      description: The values add up to the amount, so the owed amounts are the values.
+      value:
+        currency: INR
+        amountMinor: 12000
+        splitType: EXACT
+        splits: [{ref: asha, value: 7000}, {ref: ben, value: 3000}, {ref: chen, value: 2000}]
+    GuestSplitExactResponse:
+      summary: EXACT, owed 7000, 3000 and 2000
+      value:
+        owed: [{ref: asha, owedMinor: 7000}, {ref: ben, owedMinor: 3000}, {ref: chen, owedMinor: 2000}]
+    GuestSplitPercentRequest:
+      summary: PERCENT, 9999 at 3334, 3333 and 3333 basis points
+      description: The basis points add up to 10000. The two 6667 remainders win the extra units, so the owed amounts are 3333, 3333 and 3333.
+      value:
+        currency: INR
+        amountMinor: 9999
+        splitType: PERCENT
+        splits: [{ref: asha, value: 3334}, {ref: ben, value: 3333}, {ref: chen, value: 3333}]
+    GuestSplitPercentResponse:
+      summary: PERCENT, owed 3333, 3333 and 3333
+      value:
+        owed: [{ref: asha, owedMinor: 3333}, {ref: ben, owedMinor: 3333}, {ref: chen, owedMinor: 3333}]
+    GuestSplitSharesRequest:
+      summary: SHARES 1, 2 and 4 of 10000
+      description: The shares add up to 7. The remainder 4 wins the extra unit, so the owed amounts are 1429, 2857 and 5714.
+      value:
+        currency: INR
+        amountMinor: 10000
+        splitType: SHARES
+        splits: [{ref: asha, value: 1}, {ref: ben, value: 2}, {ref: chen, value: 4}]
+    GuestSplitSharesResponse:
+      summary: SHARES, owed 1429, 2857 and 5714
+      value:
+        owed: [{ref: asha, owedMinor: 1429}, {ref: ben, owedMinor: 2857}, {ref: chen, owedMinor: 5714}]
+    GuestComputeGoaRequest:
+      summary: The Goa trip ledger of the other examples
+      description: |
+        Asha paid 10001 and 10000, Ben paid 12000 and Chen paid 9999. Chen then paid Asha 4381. The net balances are Asha
+        +524, Ben -524 and Chen 0.
+      value:
+        selfRef: asha
+        people: [{ref: asha}, {ref: ben}, {ref: chen}]
+        groups:
+          - ref: goa
+            currency: INR
+            memberRefs: [asha, ben, chen]
+            expenses:
+              - {paidByRef: asha, amountMinor: 10001, splits: [{ref: asha, owedMinor: 3334}, {ref: ben, owedMinor: 3334}, {ref: chen, owedMinor: 3333}]}
+              - {paidByRef: ben, amountMinor: 12000, splits: [{ref: asha, owedMinor: 7000}, {ref: ben, owedMinor: 3000}, {ref: chen, owedMinor: 2000}]}
+              - {paidByRef: chen, amountMinor: 9999, splits: [{ref: asha, owedMinor: 3333}, {ref: ben, owedMinor: 3333}, {ref: chen, owedMinor: 3333}]}
+              - {paidByRef: asha, amountMinor: 10000, splits: [{ref: asha, owedMinor: 1429}, {ref: ben, owedMinor: 2857}, {ref: chen, owedMinor: 5714}]}
+            settlements:
+              - {fromRef: chen, toRef: asha, amountMinor: 4381}
+    GuestComputeGoaResponse:
+      summary: Balances, transfers, per-person nets and totals
+      value:
+        groups:
+          - ref: goa
+            balances: [{ref: asha, netMinor: 524}, {ref: ben, netMinor: -524}, {ref: chen, netMinor: 0}]
+            simplified: [{fromRef: ben, toRef: asha, amountMinor: 524}]
+            original:
+              - {fromRef: ben, toRef: chen, amountMinor: 1333}
+              - {fromRef: chen, toRef: asha, amountMinor: 1333}
+              - {fromRef: asha, toRef: ben, amountMinor: 809}
+        people:
+          - {ref: asha, byCurrency: [{currency: INR, netMinor: 524}]}
+          - {ref: ben, byCurrency: [{currency: INR, netMinor: -524}]}
+          - {ref: chen, byCurrency: [{currency: INR, netMinor: 0}]}
+        totals:
+          - {currency: INR, owedToMeMinor: 524, iOweMinor: 0}
+    GuestComputeEmptyRequest:
+      summary: An empty ledger, used to warm the service
+      value: {selfRef: me, people: [], groups: []}
+    GuestComputeEmptyResponse:
+      summary: Nothing to calculate
+      value: {groups: [], people: [], totals: []}
+    LedgerExportGoa:
+      summary: A small ledger, as GET /export returns it and POST /import accepts it
+      description: |
+        Ben's `emailMasked` is ignored on import. Asha is marked `isSelf`, so an import creates two people, not three.
+      value:
+        format: LedgerExport
+        formatVersion: 1
+        exportedAt: '2026-12-25T10:30:00Z'
+        people:
+          - {id: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha, isSelf: true}
+          - {id: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, name: Ben, emailMasked: 'b***@example.com', isSelf: false}
+          - {id: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, name: Chen, isSelf: false}
+        groups:
+          - name: Goa trip
+            currency: INR
+            memberIds:
+              - 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+              - b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54
+              - e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72
+            expenses:
+              - description: Dinner at the beach shack
+                amountMinor: 10001
+                paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+                splitType: EQUAL
+                date: '2026-12-22'
+                splits:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: null}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: null}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: null}
+              - description: Taxi to the airport
+                amountMinor: 12000
+                paidByPersonId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54
+                splitType: EXACT
+                date: '2026-12-23'
+                splits:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 7000}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 3000}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 2000}
+              - description: Hotel
+                amountMinor: 9999
+                paidByPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72
+                splitType: PERCENT
+                date: '2026-12-23'
+                splits:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 3334}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 3333}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 3333}
+              - description: Scooter rental
+                amountMinor: 10000
+                paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+                splitType: SHARES
+                date: '2026-12-24'
+                splits:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: 1}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: 2}
+                  - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 4}
+            settlements:
+              - {fromPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, toPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, amountMinor: 4381, date: '2026-12-25'}
