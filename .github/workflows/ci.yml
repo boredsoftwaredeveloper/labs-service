@@ -82,7 +82,8 @@ jobs:
           docker push ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
 
       # --update-* never touches variables set once on the service by hand. The service is private: only the gateway's
-      # identity may invoke it (granted once with roles/run.invoker).
+      # identity may invoke it (granted once with roles/run.invoker). DB_USER (labs_svc.<project ref>, the pooler form of
+      # the role) is such a variable; its password comes from Secret Manager.
       - name: Deploy to Cloud Run
         run: |
           gcloud run deploy ${{ env.SERVICE_NAME }} \
@@ -98,4 +99,5 @@ jobs:
             --cpu-boost \
             --concurrency=80 \
             --timeout=60 \
-            --update-env-vars=LOG_FORMAT=dev.bored.common.logging.CloudLoggingStructuredLogFormatter,GOOGLE_CLOUD_PROJECT=${{ env.GCP_PROJECT }},AUTH_ISSUER=https://auth.boredsoftwaredeveloper.xyz
+            --update-secrets=DB_PASSWORD=LABS_DB_PASSWORD:latest \
+            --update-env-vars=LOG_FORMAT=dev.bored.common.logging.CloudLoggingStructuredLogFormatter,GOOGLE_CLOUD_PROJECT=${{ env.GCP_PROJECT }},AUTH_ISSUER=https://auth.boredsoftwaredeveloper.xyz,SUPABASE_DB_HOST=aws-1-ap-southeast-2.pooler.supabase.com

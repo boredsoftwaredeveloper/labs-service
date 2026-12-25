@@ -25,6 +25,9 @@ gpr.key=<a personal access token with read:packages>
 | `PORT` | `8084` | HTTP port (Cloud Run sets it) |
 | `AUTH_ISSUER` | `http://localhost:8083` | Base URL of the auth service. Tokens must be ES256, issued by it, with audience `bored-api`. Keys are fetched lazily from `/oauth2/jwks`; revoked sessions from `/api/revoked-sessions` |
 | `LOG_FORMAT` | empty | Set to common-lib's `CloudLoggingStructuredLogFormatter` for JSON logs (Cloud Run does) |
+| `SUPABASE_DB_HOST` | `localhost` | Postgres host. In production the Supabase pooler, `aws-1-ap-southeast-2.pooler.supabase.com` (port `5432`), set in the deploy step |
+| `DB_USER` | `labs` | Database login. In production `labs_svc.<project ref>` (the pooler form of the `labs_svc` role), set once on the Cloud Run service |
+| `DB_PASSWORD` | empty | Database password. In production the Secret Manager secret `LABS_DB_PASSWORD`, bound in the deploy step |
 
 ## Security model
 
@@ -37,7 +40,7 @@ Same as `profile-service` and `stream-service`, so the gateway treats them alike
 
 ## Build and deploy
 
-`.github/workflows/ci.yml` builds and tests every pull request. A push to `master` also builds the image, pushes it to Artifact Registry and deploys it to Cloud Run, but only while the repository variable `DEPLOY_ENABLED` is `true`. The Cloud Run service is private (`--no-allow-unauthenticated`); only the gateway's service account may invoke it. Auth to GCP is by Workload Identity, so there are no keys in the repository.
+`.github/workflows/ci.yml` builds and tests every pull request. A push to `master` also builds the image, pushes it to Artifact Registry and deploys it to Cloud Run, but only while the repository variable `DEPLOY_ENABLED` is `true`. The Cloud Run service is private (`--no-allow-unauthenticated`); only the gateway's service account may invoke it. Auth to GCP is by Workload Identity, so there are no keys in the repository. The database is the shared Supabase Postgres: the service connects as its own role `labs_svc`, which has no access to the other services' schemas; Flyway keeps its history table in the `labs` schema, and each feature's tables live in a schema of their own (for example `expenses`).
 
 ## Layout: one package per feature, plus `common`
 

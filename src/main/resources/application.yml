@@ -32,6 +32,16 @@ spring:
     locations: classpath:db/migration/expenses
     table: flyway_schema_history_labs
 
+# Auth: tokens issued by the auth service (same settings as profile-service).
+# Boot builds the JwtDecoder from these (no network call at startup: the keys are fetched lazily and cached).
+# ES256 + issuer + audience mean an ID token (aud bored-web) or a token from another issuer is rejected.
+# common-lib adds the roles -> ROLE_* converter and, with the URL below, the revoked-session check.
+spring.security.oauth2.resourceserver.jwt:
+  issuer-uri: ${AUTH_ISSUER:http://localhost:8083}
+  jwk-set-uri: ${AUTH_ISSUER:http://localhost:8083}/oauth2/jwks
+  jws-algorithms: ES256
+  audiences: bored-api
+
 bored:
   cors:
     # Expenses uses PUT and PATCH; common-lib's default method list has no PATCH.
