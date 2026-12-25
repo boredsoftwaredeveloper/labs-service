@@ -137,6 +137,24 @@ class ErrorEnvelopeIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void anUnknownGroupIs404WithTheEnvelope() throws Exception {
+        ResultActions result = mvc.perform(get(API + "/groups/" + UUID.randomUUID()).with(as(UUID.randomUUID())));
+
+        assertEnvelope(result, 404, "Not Found", "That group does not exist.");
+    }
+
+    @Test
+    void aStaleVersionIs409WithTheEnvelope() throws Exception {
+        UUID sub = UUID.randomUUID();
+        UUID group = createGroup(sub, "Goa trip", "INR");
+
+        ResultActions result = mvc.perform(put(API + "/groups/" + group).with(as(sub))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Goa\",\"currency\":\"INR\",\"version\":7}"));
+
+        assertEnvelope(result, 409, "Conflict", "This was changed after you read it. Reload and try again.");
+    }
+
+    @Test
     void noResponseRepeatsTheClaimsOfTheToken() throws Exception {
         UUID sub = UUID.randomUUID();
         Map<String, Object> claims = Map.of(
@@ -146,11 +164,17 @@ class ErrorEnvelopeIT extends AbstractIntegrationTest {
                 get(API + "/me"),
                 put(API + "/me").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"Asha\",\"defaultCurrency\":\"INR\"}"),
                 put(API + "/me").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"\",\"defaultCurrency\":\"INR\"}"),
+                get(API + "/overview"),
                 get(API + "/people"),
+                get(API + "/people/balances"),
                 post(API + "/people").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Ben\",\"email\":\"ben@example.com\"}"),
                 put(API + "/people/" + UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Ben\"}"),
                 delete(API + "/people/not-an-id"),
                 delete(API + "/people/" + UUID.randomUUID()),
+                get(API + "/groups"),
+                post(API + "/groups").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Goa\",\"currency\":\"INR\"}"),
+                get(API + "/groups/" + UUID.randomUUID()),
+                put(API + "/groups/" + UUID.randomUUID() + "/members/" + UUID.randomUUID()),
                 post(API + "/people").contentType(MediaType.APPLICATION_JSON).content(OVERSIZED_BODY));
 
         for (MockHttpServletRequestBuilder request : requests) {

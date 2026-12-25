@@ -4,6 +4,7 @@ import static dev.bored.labs.support.Tokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -78,5 +79,67 @@ class LimitsIT extends AbstractIntegrationTest {
     private long count(String table, UUID sub) {
         return jdbc.sql("SELECT count(*) FROM expenses." + table + " WHERE owner_sub = :sub").param("sub", sub)
                 .query(Long.class).single();
+    }
+
+    @Test
+    void anAccountOneBelowTheGroupLimitGetsExactlyOneMoreWhenFourRequestsRace() throws Exception {
+        UUID sub = UUID.randomUUID();
+        mvc.perform(get(API + "/me").with(as(sub)));
+        jdbc.sql("INSERT INTO expenses.expense_group (owner_sub, name, currency) "
+                        + "SELECT :sub, 'Group ' || n, 'INR' FROM generate_series(1, 49) n")
+                .param("sub", sub).update();
+
+        List<Callable<Integer>> races = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            races.add(() -> mvc.perform(post(API + "/groups").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"name\":\"One more\",\"currency\":\"INR\"}")).andReturn().getResponse().getStatus());
+        }
+        List<Integer> statuses = inParallel(races);
+        Collections.sort(statuses);
+
+        assertThat(statuses).containsExactly(201, 409, 409, 409);
+        assertThat(count("expense_group", sub)).isEqualTo(50);
+        mvc.perform(post(API + "/groups").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"One more\",\"currency\":\"INR\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value("The account already holds 50 groups."));
+    }
+
+    @Test
+    void aGroupOneBelowTheMemberLimitGetsExactlyOneMoreWhenEightRequestsRace() throws Exception {
+        UUID sub = UUID.randomUUID();
+        UUID group = createGroup(sub, "Big", "INR");
+        long groupId = fx.internalId("expense_group", group);
+        for (int i = 1; i <= 28; i++) {
+            fx.member(sub, groupId, fx.person(sub, "Friend " + i));
+        }
+        List<Callable<Integer>> races = new ArrayList<>();
+        for (int i = 1; i <= 8; i++) {
+            UUID person = createPerson(sub, "Newcomer " + i);
+            races.add(() -> mvc.perform(put(API + "/groups/" + group + "/members/" + person).with(as(sub)))
+                    .andReturn().getResponse().getStatus());
+        }
+
+        List<Integer> statuses = inParallel(races);
+        Collections.sort(statuses);
+
+        assertThat(statuses).containsExactly(200, 409, 409, 409, 409, 409, 409, 409);
+        assertThat(count("group_member", sub)).isEqualTo(30);
+    }
+
+    @Test
+    void aGroupCanBeCreatedWithTwentyNinePeopleBesidesTheOwner() throws Exception {
+        UUID sub = UUID.randomUUID();
+        mvc.perform(get(API + "/me").with(as(sub)));
+        List<String> ids = new ArrayList<>();
+        for (int i = 1; i <= 29; i++) {
+            ids.add("\"" + fx.publicId("person", fx.person(sub, "Friend " + i)) + "\"");
+        }
+
+        mvc.perform(post(API + "/groups").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Everyone\",\"currency\":\"INR\",\"memberIds\":[" + String.join(",", ids) + "]}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.memberCount").value(30));
+        assertThat(count("group_member", sub)).isEqualTo(30);
     }
 }

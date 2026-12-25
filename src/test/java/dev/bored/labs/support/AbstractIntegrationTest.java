@@ -3,6 +3,7 @@ package dev.bored.labs.support;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -11,6 +12,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -85,6 +87,16 @@ public abstract class AbstractIntegrationTest {
     protected UUID createPerson(UUID sub, String name) throws Exception {
         ResultActions created = mvc.perform(MockMvcRequestBuilders.post(API + "/people").with(Tokens.as(sub))
                 .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"" + name + "\"}"))
+                .andExpect(MockMvcResultMatchers.status().isCreated());
+        return UUID.fromString(json(created).get("id").asText());
+    }
+
+    /** Creates a group through the API as this account, with these people besides the owner, and returns its id. */
+    protected UUID createGroup(UUID sub, String name, String currency, UUID... people) throws Exception {
+        String ids = Arrays.stream(people).map(id -> "\"" + id + "\"").collect(Collectors.joining(","));
+        ResultActions created = mvc.perform(MockMvcRequestBuilders.post(API + "/groups").with(Tokens.as(sub))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"" + name + "\",\"currency\":\"" + currency + "\",\"memberIds\":[" + ids + "]}"))
                 .andExpect(MockMvcResultMatchers.status().isCreated());
         return UUID.fromString(json(created).get("id").asText());
     }

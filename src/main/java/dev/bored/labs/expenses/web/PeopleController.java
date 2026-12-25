@@ -2,6 +2,7 @@ package dev.bored.labs.expenses.web;
 
 import dev.bored.labs.common.security.Caller;
 import dev.bored.labs.expenses.service.PeopleService;
+import dev.bored.labs.expenses.web.Dtos.PeopleBalancesDto;
 import dev.bored.labs.expenses.web.Dtos.PersonDto;
 import dev.bored.labs.expenses.web.Dtos.PersonPage;
 import jakarta.validation.Valid;
@@ -29,6 +30,11 @@ public class PeopleController {
     @GetMapping
     public PersonPage list(@RequestParam(required = false) Integer limit, @RequestParam(required = false) String before) {
         return people.list(Caller.current().sub(), before, limit);
+    }
+
+    @GetMapping("/balances")
+    public PeopleBalancesDto balances() {
+        return people.balances(Caller.current().sub());
     }
 
     @PostMapping

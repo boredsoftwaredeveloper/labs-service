@@ -4,9 +4,11 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.UUID;
+import org.hibernate.validator.constraints.UniqueElements;
 
 /**
  * The request and response shapes of the contract ({@code docs/api/hisab-barabar-v1.openapi.yaml}). The mapper leaves
@@ -38,5 +40,49 @@ public final class Dtos {
     }
 
     public record PersonPage(List<PersonDto> items, @JsonInclude(JsonInclude.Include.ALWAYS) String nextBefore) {
+    }
+
+    public record CurrencyNet(String currency, long netMinor) {
+    }
+
+    public record PersonBalance(UUID personId, List<CurrencyNet> byCurrency) {
+    }
+
+    public record PeopleBalancesDto(List<PersonBalance> people) {
+    }
+
+    public record MemberDto(UUID personId, String name) {
+    }
+
+    public record GroupSummaryDto(UUID id, String name, String currency, int memberCount, long myBalanceMinor) {
+    }
+
+    public record GroupDetailDto(
+            UUID id, String name, String currency, int memberCount, long myBalanceMinor, long version,
+            List<MemberDto> members) {
+    }
+
+    public record GroupPage(List<GroupSummaryDto> items, @JsonInclude(JsonInclude.Include.ALWAYS) String nextBefore) {
+    }
+
+    public record GroupCreateRequest(
+            @NotNull @Size(min = 1, max = 60) @Pattern(regexp = PLAIN_TEXT, message = PLAIN_TEXT_MESSAGE) String name,
+            @NotNull @Pattern(regexp = "[A-Z]{3}", message = "must be a three-letter upper-case currency code")
+            String currency,
+            @Size(max = 29, message = "must list at most 29 people") @UniqueElements(message = "must list each person once")
+            List<@NotNull UUID> memberIds) {
+    }
+
+    public record GroupUpdateRequest(
+            @NotNull @Size(min = 1, max = 60) @Pattern(regexp = PLAIN_TEXT, message = PLAIN_TEXT_MESSAGE) String name,
+            @NotNull @Pattern(regexp = "[A-Z]{3}", message = "must be a three-letter upper-case currency code")
+            String currency,
+            @NotNull @PositiveOrZero Long version) {
+    }
+
+    public record CurrencyTotal(String currency, long owedToMeMinor, long iOweMinor) {
+    }
+
+    public record OverviewDto(MeDto me, List<GroupSummaryDto> groups, List<CurrencyTotal> totals) {
     }
 }

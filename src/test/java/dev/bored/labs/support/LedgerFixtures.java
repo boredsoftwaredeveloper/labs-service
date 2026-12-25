@@ -71,4 +71,31 @@ public class LedgerFixtures {
         return jdbc.sql("SELECT public_id FROM expenses." + table + " WHERE id = :id").param("id", id)
                 .query(UUID.class).single();
     }
+
+    /** The internal id of a row that the API showed by its public id. */
+    public long internalId(String table, UUID publicId) {
+        return jdbc.sql("SELECT id FROM expenses." + table + " WHERE public_id = :id").param("id", publicId)
+                .query(Long.class).single();
+    }
+
+    /** The internal id of the owner's own person; the ledger has to exist already. */
+    public long selfOf(UUID sub) {
+        return jdbc.sql("SELECT id FROM expenses.person WHERE owner_sub = :sub AND is_self").param("sub", sub)
+                .query(Long.class).single();
+    }
+
+    /**
+     * The worked example of the contract's rounding: a dinner of 10001 paid by the first person and shared 3334, 3334
+     * and 3333, then a scooter of 1000 paid by the second for the first. The nets are +5667, -2334 and -3333.
+     */
+    public void workedExample(UUID sub, long group, long first, long second, long third) {
+        long dinner = expense(sub, group, first, 10_001);
+        split(sub, group, dinner, first, 3_334);
+        split(sub, group, dinner, second, 3_334);
+        split(sub, group, dinner, third, 3_333);
+        long scooter = expense(sub, group, second, 1_000);
+        split(sub, group, scooter, first, 1_000);
+        split(sub, group, scooter, second, 0);
+        split(sub, group, scooter, third, 0);
+    }
 }

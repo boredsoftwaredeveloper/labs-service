@@ -4,14 +4,22 @@ import dev.bored.labs.expenses.domain.Person;
 import dev.bored.labs.expenses.limits.Limits;
 import dev.bored.labs.expenses.logic.Cursor;
 import dev.bored.labs.expenses.logic.EmailMask;
+import dev.bored.labs.expenses.query.BalanceQueries;
+import dev.bored.labs.expenses.query.BalanceQueries.BalanceRow;
 import dev.bored.labs.expenses.query.PeopleQueries;
 import dev.bored.labs.expenses.query.PeopleQueries.PersonRow;
 import dev.bored.labs.expenses.repo.GroupMemberRepository;
 import dev.bored.labs.expenses.repo.PersonRepository;
+import dev.bored.labs.expenses.web.Dtos.CurrencyNet;
+import dev.bored.labs.expenses.web.Dtos.PeopleBalancesDto;
+import dev.bored.labs.expenses.web.Dtos.PersonBalance;
 import dev.bored.labs.expenses.web.Dtos.PersonDto;
 import dev.bored.labs.expenses.web.Dtos.PersonPage;
 import dev.bored.labs.expenses.web.PersonInput;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +35,7 @@ public class PeopleService {
 
     private final LedgerOwners ledger;
     private final PeopleQueries queries;
+    private final BalanceQueries balances;
     private final PersonRepository people;
     private final GroupMemberRepository members;
     private final Limits limits;
@@ -40,6 +49,20 @@ public class PeopleService {
                 : queries.page(sub, beforeId, size + 1);
         Cursor.Page<PersonDto> page = Cursor.page(rows, size, PersonRow::id, PeopleService::dto);
         return new PersonPage(page.items(), page.nextBefore());
+    }
+
+    /** Every person's net balance per currency, summed over the groups the person is in; none when in no group. */
+    public PeopleBalancesDto balances(UUID sub) {
+        List<BalanceRow> rows = ledger.read(sub, () -> Optional.of(balances.people(sub)).filter(found -> !found.isEmpty()));
+        Map<UUID, List<CurrencyNet>> byPerson = new LinkedHashMap<>();
+        for (BalanceRow row : rows) {
+            List<CurrencyNet> nets = byPerson.computeIfAbsent(row.personId(), id -> new ArrayList<>());
+            if (row.currency() != null) {
+                nets.add(new CurrencyNet(row.currency(), row.netMinor()));
+            }
+        }
+        return new PeopleBalancesDto(byPerson.entrySet().stream()
+                .map(entry -> new PersonBalance(entry.getKey(), entry.getValue())).toList());
     }
 
     public PersonDto create(UUID sub, PersonInput input) {

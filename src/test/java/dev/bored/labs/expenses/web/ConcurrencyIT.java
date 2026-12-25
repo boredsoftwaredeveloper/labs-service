@@ -37,6 +37,8 @@ class ConcurrencyIT extends AbstractIntegrationTest {
             case "GET /people" -> mvc.perform(get(API + "/people").with(as(sub)));
             case "POST /people" -> mvc.perform(post(API + "/people").with(as(sub))
                     .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Ben\"}"));
+            case "POST /groups" -> mvc.perform(post(API + "/groups").with(as(sub))
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Goa\",\"currency\":\"INR\"}"));
             case "PUT /me" -> mvc.perform(put(API + "/me").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
                     .content("{\"label\":\"Asha\",\"defaultCurrency\":\"INR\"}"));
             default -> throw new IllegalArgumentException(method);
@@ -48,8 +50,8 @@ class ConcurrencyIT extends AbstractIntegrationTest {
     void eightFirstCallsOfOneNewAccountAllSucceedAndLeaveOneLedgerWithOneOwnPerson() throws Exception {
         UUID sub = UUID.randomUUID();
         List<Callable<Integer>> calls = new ArrayList<>();
-        for (String method : List.of("GET /me", "GET /me", "GET /me", "GET /people", "GET /people", "POST /people",
-                "POST /people", "PUT /me")) {
+        for (String method : List.of("GET /me", "GET /me", "GET /people", "GET /people", "POST /people", "POST /people",
+                "POST /groups", "PUT /me")) {
             calls.add(() -> statusOf(sub, method));
         }
 
@@ -62,6 +64,8 @@ class ConcurrencyIT extends AbstractIntegrationTest {
                 .query(Long.class).single()).isEqualTo(1);
         assertThat(jdbc.sql("SELECT count(*) FROM expenses.person WHERE owner_sub = :sub").param("sub", sub)
                 .query(Long.class).single()).isEqualTo(3);
+        assertThat(jdbc.sql("SELECT count(*) FROM expenses.expense_group WHERE owner_sub = :sub").param("sub", sub)
+                .query(Long.class).single()).isEqualTo(1);
     }
 
     @Test
