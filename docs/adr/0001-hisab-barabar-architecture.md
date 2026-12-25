@@ -60,6 +60,8 @@ emails only present results. The wire contract is the OpenAPI file above, bindin
   expenses carry a `version`, and a stale one is 409.
 - Rounding is largest remainder: leftover minor units go to the largest fractional remainders, ties to the earlier
   participant in list order.
+- A new group always includes the owner's own person, so it is never empty. Other people from the owner's address book can
+  be listed at creation (`memberIds`) or added later.
 - Lists are keyset-paged, and every list and count is capped. Balances are SQL aggregates over integers; only debt
   simplification runs in Java, on per-person nets.
 
@@ -71,7 +73,8 @@ simplified debts and totals of a whole ledger). There is no Redis, no session an
 opaque client-chosen refs and amounts, never names, emails or descriptions, and bodies are never logged. Each call is capped
 (32 KB body; 15 people, 5 groups, 15 members per group, 150 expenses and 75 settlements per ledger). The gateway adds a
 per-IP rate limit and keeps the CSRF token and Origin checks. After signing in, "Keep my guest data" posts the ledger to
-`POST /import`, which revalidates it fully, with fresh ids and caps. Guests cannot send email or create share links.
+`POST /import`, which revalidates it fully, with fresh ids and caps, keeps the optional contact emails the guest typed (E1)
+and has its own 128 KB body limit. Guests cannot send email or create share links.
 
 Rejected: a guest ledger in Redis (it stores personal data and ties sign-in to the 500,000-command quota), and a browser-only
 guest with the rules copied into TypeScript (two engines drift: the earlier client already disagreed with the server on
@@ -156,7 +159,7 @@ Bad:
 | Report link leak | 256-bit token, SHA-256 at rest, URL fragment, expiry, revoke, snapshot only, `no-store`, `noindex`, `no-referrer` |
 | Email used as a spam or phishing relay | Signed-in senders only, fixed template, no free text, sender identity shown, caps of 10, 3 and 100 a day, opt-out, kill switch |
 | Free-tier exhaustion (Brevo, Upstash, database) | Mail cap leaves 200 of 300 a day for auth mail; guests are stateless and add no Redis use; pool sizing is bounded |
-| Database or CPU abuse | Counts and sizes capped (16 KB body, 32 KB on guest calls), bounded algorithms, paged lists, per-IP limits on anonymous paths |
+| Database or CPU abuse | Counts and sizes capped (16 KB body, 128 KB on `POST /import`, 32 KB on guest calls), bounded algorithms, paged lists, per-IP limits on anonymous paths |
 | CSRF | The gateway's CSRF token and Origin check on every unsafe method, guest POSTs included; PUT, never PATCH |
 | XSS (report page, emails) | Angular escaping, no `innerHTML`, plain-text mail |
 | Import tampering | Full revalidation with the normal rules, fresh ids, account limits |
@@ -174,9 +177,9 @@ auth-service. Hisab Barabar follows the intent: identity comes from the token on
 carries ledger preferences, not identity. It collides with the letter, because a splitter stores other people's names and
 optional emails. The owner approved these exceptions on 2026-12-25:
 
-- E1 Contact boundary, like the credential boundary: only `POST /people`, `PUT /people/{personId}`, the link request and
-  the statement email accept a contact email. Responses never echo it in full: it is masked (`p***@x.com`), and only to its
-  owner.
+- E1 Contact boundary, like the credential boundary: only `POST /people`, `PUT /people/{personId}`, `POST /import` (an
+  owner-only write, like `POST /people`), the link request and the statement email accept a contact email. Responses never
+  echo it in full: it is masked (`p***@x.com`), and only to its owner. `GET /export` therefore carries masked emails only.
 - E2 Content labels: person labels and group names are owner-written content, shown to everyone who can see that group.
   They are stored snapshots, never looked up from accounts (the display-name snapshot pattern the rule already foresees).
 - E3 Link requests: the inbox shows the requester's display-name snapshot and a masked email, nothing else.
@@ -207,15 +210,8 @@ verified email, taken server-side from the token; that is an email, not an API r
 
 ## Open items
 
-- Contact emails and import: E1 lists the operations that accept a contact email, and `POST /import` is not one of them.
-  The contract therefore exports masked emails only and ignores any email on import, so "Keep my guest data" drops the
-  optional emails a guest typed. Decide: widen E1 to `POST /import`, or accept the loss.
-- Import size: the 16 KB signed-in body limit is far below a ledger near the account limits, so a large import answers 413.
-  Decide a separate limit for `POST /import`.
 - Guest size: 32 KB can be reached before the 150-expense cap when splits are wide or refs are long. Check it with a
   worst-case fixture in P4-B and raise the limit if needed.
-- Group creation: the contract creates an empty group and the client adds the owner's own person with
-  `PUT /groups/{groupId}/members/{personId}`. Decide whether the server should add it instead.
 - Bounds the owner has not set: the accepted date window, and the maximum of 1,000,000 shares per participant
   (`x-limits.split`).
 - Gateway cost: 4 to 6 Redis commands per authenticated call is an estimate. Measure it in P5, keep to at most 6

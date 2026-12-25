@@ -81,7 +81,8 @@ x-limits:
     expensesPerOwner: 5000
     expensesPerGroup: 1000
     settlementsPerOwner: 2000
-    maxBodyBytes: 16384 # 16 KB, every signed-in request
+    maxBodyBytes: 16384 # 16 KB, every signed-in request except POST /import
+    maxImportBodyBytes: 131072 # 128 KB, POST /import only; the counts and rules still apply
   guest:
     maxBodyBytes: 32768 # 32 KB, every guest call
     people: 15
@@ -313,21 +314,22 @@ paths:
       tags: [Groups]
       summary: Create a group
       description: |
-        Creates an empty group with no members. Add people with `PUT /groups/{groupId}/members/{personId}`. The account
-        holds at most 50 groups.
+        Creates a group. The owner's own person is always added as a member, so a group is never empty. Other people from
+        the owner's address book can be listed in `memberIds` here, or added later with
+        `PUT /groups/{groupId}/members/{personId}`. The account holds at most 50 groups.
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/GroupCreate'}
-            example: {name: Goa trip, currency: INR}
+            example: {name: Goa trip, currency: INR, memberIds: [b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54]}
       responses:
         '201':
           description: The new group.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/GroupDetail'}
-              example: {id: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18, name: Goa trip, currency: INR, memberCount: 0, myBalanceMinor: 0, version: 0, members: []}
+              example: {id: 4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18, name: Goa trip, currency: INR, memberCount: 2, myBalanceMinor: 0, version: 0, members: [{personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha}, {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, name: Ben}]}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/Conflict', description: "The account already holds 50 groups."}
@@ -756,7 +758,8 @@ paths:
       summary: Export everything the account owns
       description: |
         Returns one `LedgerExport` v1 document: the owner's people, groups, expenses and settlements. `POST /import` takes the
-        same document. A full email address is never exported; people carry `emailMasked` only. The document is as large as
+        same document. A full email address is never exported (E1); people carry `emailMasked` only, so an export does not
+        restore emails when it is imported again. The document is as large as
         the ledger, which the account limits bound.
       responses:
         '200':
@@ -779,19 +782,20 @@ paths:
         operations and applied all or nothing:
 
         - Every id in the document is only a local key; fresh ids are generated.
-        - `emailMasked` is ignored, so an import never sets an email address. `owedMinor` is recomputed from the splits.
+        - A person's optional `email` is accepted and stored as that person's contact email (E1: an owner-only write, like
+          `POST /people`); `emailMasked` is ignored. `owedMinor` is recomputed from the splits.
         - The person marked `isSelf` stands for the owner's own record and is not created again. At most one may be marked.
         - The account limits are checked against the totals after the import.
 
         A document that breaks a rule or a limit by itself is 400; one that would push the account past a limit is 409. The
-        signed-in body limit of 16 KB applies.
+        body limit of this operation is 128 KB (`x-limits.signedIn.maxImportBodyBytes`), and the account limits still apply.
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/LedgerExport'}
             examples:
-              goa: {$ref: '#/components/examples/LedgerExportGoa'}
+              guest: {$ref: '#/components/examples/LedgerImportGuest'}
       responses:
         '201':
           description: What the import added.
@@ -984,7 +988,7 @@ components:
           schema: {$ref: '#/components/schemas/Error'}
           example: {status: 409, error: Conflict, message: "This was changed after you read it. Reload and try again.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18}
     PayloadTooLarge:
-      description: The body is over the size limit (16 KB for signed-in calls, 32 KB for guest calls; see `x-limits`).
+      description: The body is over the size limit (16 KB for signed-in calls, 128 KB for `POST /import`, 32 KB for guest calls; see `x-limits`).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
@@ -1269,6 +1273,15 @@ components:
       properties:
         name: {$ref: '#/components/schemas/GroupName'}
         currency: {$ref: '#/components/schemas/Currency'}
+        memberIds:
+          type: array
+          maxItems: 29
+          uniqueItems: true
+          default: []
+          description: |
+            People from the owner's address book to add besides the owner's own person, which is always added and need not
+            be listed. An id that is not one of the owner's people is 404.
+          items: {$ref: '#/components/schemas/Uuid'}
     GroupUpdate:
       type: object
       required: [name, currency, version]
@@ -1444,6 +1457,30 @@ components:
       properties:
         items: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/ActivityItem'}}
         nextBefore: {$ref: '#/components/schemas/NextBefore'}
+    LedgerPerson:
+      type: object
+      description: |
+        A person inside a `LedgerExport`. `GET /export` sets `emailMasked` and never `email`. `POST /import` reads `email`
+        (a contact email, E1) and ignores `emailMasked`.
+      required: [id, name, isSelf]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+          description: Only a local key inside the document; an import generates a fresh id.
+        name: {$ref: '#/components/schemas/PersonName'}
+        isSelf:
+          type: boolean
+          description: True for the owner's own record. At most one person may be marked, and an import does not create it again.
+        emailMasked:
+          type: string
+          readOnly: true
+          maxLength: 254
+          description: Export only. The first character of the local part, three asterisks, then the domain.
+          examples: ['b***@example.com']
+        email:
+          $ref: '#/components/schemas/Email'
+          writeOnly: true
+          description: Import only. The optional contact email of the person.
     LedgerGroup:
       type: object
       required: [name, currency, memberIds, expenses, settlements]
@@ -1485,7 +1522,7 @@ components:
         people:
           type: array
           maxItems: 200
-          items: {$ref: '#/components/schemas/Person'}
+          items: {$ref: '#/components/schemas/LedgerPerson'}
         groups:
           type: array
           maxItems: 50
@@ -1855,7 +1892,8 @@ components:
     LedgerExportGoa:
       summary: A small ledger, as GET /export returns it and POST /import accepts it
       description: |
-        Ben's `emailMasked` is ignored on import. Asha is marked `isSelf`, so an import creates two people, not three.
+        As `GET /export` returns it: Ben carries `emailMasked`. `POST /import` takes the same document with `email` in place of
+        `emailMasked` (see the import example). Asha is marked `isSelf`: that is the owner's own record.
       value:
         format: LedgerExport
         formatVersion: 1
@@ -1910,3 +1948,30 @@ components:
                   - {personId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, value: 4}
             settlements:
               - {fromPersonId: e5a1c7f9-62d4-4b38-9f10-0a3d8c5b6e72, toPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, amountMinor: 4381, date: '2026-12-25'}
+    LedgerImportGuest:
+      summary: A guest's ledger after signing in, as POST /import takes it
+      description: |
+        Ben carries `email` (E1; an export would carry `emailMasked`). Ids are only keys inside the document. Asha is marked
+        `isSelf`, so this import creates one person (Ben), one group and one expense.
+      value:
+        format: LedgerExport
+        formatVersion: 1
+        people:
+          - {id: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, name: Asha, isSelf: true}
+          - {id: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, name: Ben, email: ben@example.com, isSelf: false}
+        groups:
+          - name: Goa trip
+            currency: INR
+            memberIds:
+              - 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+              - b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54
+            expenses:
+              - description: Dinner at the beach shack
+                amountMinor: 10001
+                paidByPersonId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307
+                splitType: EQUAL
+                date: '2026-12-22'
+                splits:
+                  - {personId: 7c9e2d41-3b58-4f6a-a1d0-5e8b94c2f307, value: null}
+                  - {personId: b2f4a8d6-19c3-4e75-8a02-d6c1e97f3b54, value: null}
+            settlements: []
