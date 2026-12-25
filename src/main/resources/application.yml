@@ -8,17 +8,34 @@ spring:
   jackson:
     default-property-inclusion: non_null
 
-# Auth: tokens issued by the auth service (same settings as profile-service).
-# Boot builds the JwtDecoder from these (no network call at startup: the keys are fetched lazily and cached).
-# ES256 + issuer + audience mean an ID token (aud bored-web) or a token from another issuer is rejected.
-# common-lib adds the roles -> ROLE_* converter and, with the URL below, the revoked-session check.
-spring.security.oauth2.resourceserver.jwt:
-  issuer-uri: ${AUTH_ISSUER:http://localhost:8083}
-  jwk-set-uri: ${AUTH_ISSUER:http://localhost:8083}/oauth2/jwks
-  jws-algorithms: ES256
-  audiences: bored-api
+  # One shared Postgres (Supabase), one schema per feature (e.g. "expenses"); the schema is named on each entity.
+  datasource:
+    url: jdbc:postgresql://${SUPABASE_DB_HOST:localhost}:${SUPABASE_DB_PORT:5432}/${SUPABASE_DB_NAME:postgres}?sslmode=${DB_SSL_MODE:require}
+    username: ${DB_USER:labs}
+    password: ${DB_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 10000
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Hibernate never changes the database: Flyway does, and Hibernate only checks the entities match.
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+
+  flyway:
+    enabled: true
+    # One folder per feature. Versions are shared across features (one history table), so they are timestamp-based.
+    locations: classpath:db/migration/expenses
+    table: flyway_schema_history_labs
 
 bored:
+  cors:
+    # Expenses uses PUT and PATCH; common-lib's default method list has no PATCH.
+    methods: GET,POST,PUT,PATCH,DELETE,OPTIONS
   security:
     revocation:
       url: ${AUTH_ISSUER:http://localhost:8083}/api/revoked-sessions

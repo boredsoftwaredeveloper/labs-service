@@ -48,6 +48,8 @@ public class SecurityConfig {
                         .referrerPolicy(r -> r.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
                         .httpStrictTransportSecurity(h -> h.includeSubDomains(true).maxAgeInSeconds(31_536_000)))
                 .authorizeHttpRequests(auth -> auth
+                        // Private features: personal data, so even reads need a valid JWT. Must come before the public GET rule.
+                        .requestMatchers("/api/v1/expenses/**").authenticated()
                         // Public: all GET requests under /api (visitors can browse)
                         .requestMatchers(HttpMethod.GET, "/api/**").permitAll()
                         // Public: actuator health + info

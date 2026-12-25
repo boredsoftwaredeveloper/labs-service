@@ -37,6 +37,16 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
 
+    // Persistence: each feature owns a schema (see README, "Adding a feature")
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    runtimeOnly 'org.postgresql:postgresql'
+    // Every database change goes through a Flyway migration (db/migration/<feature>/); Hibernate only validates.
+    implementation 'org.flywaydb:flyway-core'
+    runtimeOnly 'org.flywaydb:flyway-database-postgresql'
+    // H2 only for the local "dev" profile and tests; never packaged into the deployable jar
+    developmentOnly 'com.h2database:h2'
+    testRuntimeOnly 'com.h2database:h2'
+
     // Security (OAuth2 Resource Server: validates the tokens issued by the auth service)
     implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
 
@@ -71,7 +81,9 @@ jacocoTestReport {
                     fileTree(dir: it, exclude: [
                             '**/*Application.class',
                             '**/config/**',
-                            '**/dto/**'
+                            '**/dto/**',
+                            '**/web/Dtos*',
+                            '**/common/dev/**'
                     ])
                 })
         )
@@ -86,7 +98,9 @@ jacocoTestCoverageVerification {
             excludes = [
                     'dev.bored.labs.LabsServiceApplication',
                     'dev.bored.labs.config.*',
-                    'dev.bored.labs.dto.*'
+                    'dev.bored.labs.dto.*',
+                    'dev.bored.labs.expenses.web.Dtos*',
+                    'dev.bored.labs.common.dev.*'
             ]
 
             limit {
