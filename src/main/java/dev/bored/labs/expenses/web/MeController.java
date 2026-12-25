@@ -1,36 +1,31 @@
 package dev.bored.labs.expenses.web;
 
-import dev.bored.labs.expenses.security.CurrentUserService;
-import dev.bored.labs.expenses.service.UserService;
+import dev.bored.labs.common.security.Caller;
+import dev.bored.labs.expenses.service.ProfileService;
 import dev.bored.labs.expenses.web.Dtos.MeDto;
-import dev.bored.labs.expenses.web.Dtos.UpdateMeRequest;
+import dev.bored.labs.expenses.web.Dtos.MeUpdateRequest;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/expenses/me")
+@RequiredArgsConstructor
 public class MeController {
 
-    private final CurrentUserService currentUser;
-    private final UserService users;
-
-    public MeController(CurrentUserService currentUser, UserService users) {
-        this.currentUser = currentUser;
-        this.users = users;
-    }
+    private final ProfileService profile;
 
     @GetMapping
-    public MeDto me() {
-        return Dtos.me(currentUser.require());
+    public MeDto get() {
+        return profile.me(Caller.current().sub());
     }
 
-    /** Change your display name and/or default currency. Omitted fields are left as they are. */
-    @PatchMapping
-    public MeDto update(@Valid @RequestBody UpdateMeRequest request) {
-        return Dtos.me(users.updateProfile(currentUser.require(), request.displayName(), request.defaultCurrency()));
+    @PutMapping
+    public MeDto update(@Valid @RequestBody MeUpdateRequest request) {
+        return profile.update(Caller.current().sub(), request);
     }
 }

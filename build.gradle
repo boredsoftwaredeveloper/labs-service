@@ -43,8 +43,6 @@ dependencies {
     // Every database change goes through a Flyway migration (db/migration/<feature>/); Hibernate only validates.
     implementation 'org.flywaydb:flyway-core'
     runtimeOnly 'org.flywaydb:flyway-database-postgresql'
-    // H2 only for the tests (in-memory, PostgreSQL mode); never packaged into the deployable jar
-    testRuntimeOnly 'com.h2database:h2'
 
     // Security (OAuth2 Resource Server: validates the tokens issued by the auth service)
     implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
@@ -54,6 +52,10 @@ dependencies {
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.security:spring-security-test'
+    // The tests run on a real PostgreSQL 17 in a container (needs Docker); versions come from the Spring Boot BOM
+    testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+    testImplementation 'org.testcontainers:junit-jupiter'
+    testImplementation 'org.testcontainers:postgresql'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

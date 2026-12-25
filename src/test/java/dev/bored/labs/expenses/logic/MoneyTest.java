@@ -30,4 +30,15 @@ class MoneyTest {
     void trailingZerosBeyondPrecisionAreHarmless() {
         assertEquals(1250, Money.toMinor(new BigDecimal("12.5000"), "USD"));
     }
+
+    @Test
+    void rejectsAnUnknownCurrencyAndFallsBackToTwoDigitsWhenACurrencyHasNoMinorUnit() {
+        assertThrows(InvalidRequestException.class, () -> Money.digits("ZZZ"));
+        assertEquals(2, Money.digits("XXX"));
+    }
+
+    @Test
+    void rejectsAnAmountBeyondTheRangeOfALong() {
+        assertThrows(InvalidRequestException.class, () -> Money.toMinor(new BigDecimal("99999999999999999999"), "USD"));
+    }
 }

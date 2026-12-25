@@ -11,9 +11,9 @@ import org.springframework.core.io.FileSystemResource;
 /**
  * Guards the production {@code application.yml}.
  *
- * <p>The test classpath has its own {@code application.yml} with dummy values, which hides the main one from every
- * other test. A block deleted from the main file therefore passes the build and only shows up when the service starts
- * in Cloud Run, as a missing {@code JwtDecoder}. This test reads the main file directly.</p>
+ * <p>The integration tests boot on this file (they have no {@code application.yml} of their own), so a block deleted
+ * from it already stops every one of them, as a context that does not start ({@code No qualifying bean of type
+ * JwtDecoder}). This test reads the file directly and names the missing setting instead.</p>
  */
 class ProductionConfigTest {
 

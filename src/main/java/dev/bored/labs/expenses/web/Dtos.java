@@ -1,121 +1,88 @@
 package dev.bored.labs.expenses.web;
 
-import dev.bored.labs.expenses.domain.AppUser;
-import dev.bored.labs.expenses.domain.Expense;
-import dev.bored.labs.expenses.domain.ExpenseSplit;
-import dev.bored.labs.expenses.domain.SplitType;
-import dev.bored.labs.expenses.logic.Money;
-import jakarta.validation.Valid;
-import jakarta.validation.constraints.Email;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
-import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
+import org.hibernate.validator.constraints.UniqueElements;
 
-/** Request and response shapes of the HTTP API. Amounts are decimals in the group's currency. */
+/**
+ * The request and response shapes of the contract ({@code docs/api/hisab-barabar-v1.openapi.yaml}). The mapper leaves
+ * null properties out, so the two the contract requires even when null are marked to be written anyway.
+ */
 public final class Dtos {
 
-    private Dtos() {}
+    /** The contract's PlainText: at least one character that is not white space, and no control characters. */
+    public static final String PLAIN_TEXT = "(?U)^(?=.*\\S)\\P{Cc}+$";
 
-    // ---- responses ----------------------------------------------------------------------------------
+    public static final String PLAIN_TEXT_MESSAGE = "must not be blank or contain control characters";
 
-    public record UserDto(Long id, String email, String displayName, boolean registered) {}
-
-    /** The signed-in person: like UserDto plus the things only they should see. */
-    public record MeDto(Long id, String email, String displayName, boolean registered, String defaultCurrency) {}
-
-    /** What you and one other person owe each other in one group. Positive: they owe you. */
-    public record FriendGroupDto(Long groupId, String groupName, String currency, BigDecimal net) {}
-
-    public record FriendBalanceDto(String currency, BigDecimal net) {}
-
-    /** Someone you share at least one group with, and where you stand with them. Positive net: they owe you. */
-    public record FriendDto(UserDto user, List<FriendBalanceDto> balances, List<FriendGroupDto> groups) {}
-
-    /**
-     * One line of the cross-group feed. type is EXPENSE or PAYMENT. For an expense, paidBy paid and myPosition is what it
-     * means for you (positive you lent, negative you owe, null not involved). For a payment, paidBy paid {@code to}.
-     */
-    public record ActivityDto(String type, Long id, Long groupId, String groupName, String currency, String description,
-                              BigDecimal amount, UserDto actor, UserDto paidBy, UserDto to, LocalDate date,
-                              java.time.Instant createdAt, BigDecimal myPosition) {}
-
-    public record GroupSummaryDto(Long id, String name, String currency, int memberCount, BigDecimal myBalance) {}
-
-    public record GroupDetailDto(Long id, String name, String currency, List<UserDto> members, UserDto createdBy) {}
-
-    public record SplitDto(UserDto user, BigDecimal owed) {}
-
-    public record ExpenseDto(Long id, String description, BigDecimal amount, UserDto paidBy, UserDto createdBy,
-                             SplitType splitType, LocalDate date, List<SplitDto> splits) {}
-
-    public record SettlementDto(Long id, UserDto from, UserDto to, BigDecimal amount, LocalDate date) {}
-
-    public record BalanceDto(UserDto user, BigDecimal net) {}
-
-    public record TransferDto(UserDto from, UserDto to, BigDecimal amount) {}
-
-    public record BalancesDto(String currency, List<BalanceDto> balances,
-                              List<TransferDto> simplified, List<TransferDto> original) {}
-
-    // ---- requests -----------------------------------------------------------------------------------
-
-    public record CreateGroupRequest(
-            @NotBlank @Size(max = 100) String name,
-            @NotBlank @Size(min = 3, max = 3) String currency,
-            @Size(max = 100) List<@NotBlank @Email String> memberEmails) {}
-
-    /** Both fields optional; omitted means unchanged. A blank displayName goes back to the name your portal sends. */
-    public record UpdateMeRequest(@Size(max = 200) String displayName, @Size(min = 3, max = 3) String defaultCurrency) {}
-
-    /** Both optional. The currency can only change while the group has no expenses or payments. */
-    public record UpdateGroupRequest(@Size(max = 100) String name, @Size(min = 3, max = 3) String currency) {}
-
-    public record AddMemberRequest(@NotBlank @Email @Size(max = 320) String email) {}
-
-    /** value: EQUAL ignores it; EXACT is an amount; PERCENT a percentage; SHARES a share count. */
-    public record SplitInput(@NotBlank @Email String email, BigDecimal value) {}
-
-    public record CreateExpenseRequest(
-            @NotBlank @Size(max = 200) String description,
-            @NotNull @Positive BigDecimal amount,
-            @NotBlank @Email String paidByEmail,
-            @NotNull SplitType splitType,
-            LocalDate date,
-            @NotEmpty @Size(max = 100) List<@Valid @NotNull SplitInput> splits) {}
-
-    public record CreateSettlementRequest(
-            @NotBlank @Email String fromEmail,
-            @NotBlank @Email String toEmail,
-            @NotNull @Positive BigDecimal amount,
-            LocalDate date) {}
-
-    // ---- mapping helpers ----------------------------------------------------------------------------
-
-    public static UserDto user(AppUser u) {
-        return new UserDto(u.getId(), u.getEmail(), u.getDisplayName(), u.isRegistered());
+    private Dtos() {
     }
 
-    public static final Comparator<AppUser> BY_NAME = Comparator
-            .comparing((AppUser u) -> (u.getDisplayName() == null || u.getDisplayName().isBlank() ? u.getEmail() : u.getDisplayName())
-                    .toLowerCase())
-            .thenComparing(AppUser::getId);
-
-    public static MeDto me(AppUser u) {
-        return new MeDto(u.getId(), u.getEmail(), u.getDisplayName(), u.isRegistered(), u.getDefaultCurrency());
+    public record MeDto(
+            UUID selfPersonId,
+            String label,
+            @JsonInclude(JsonInclude.Include.ALWAYS) String defaultCurrency) {
     }
 
-    public static ExpenseDto expense(Expense e, String currency) {
-        List<SplitDto> splits = e.getSplits().stream()
-                .sorted(Comparator.comparing(ExpenseSplit::getUser, BY_NAME))
-                .map(s -> new SplitDto(user(s.getUser()), Money.fromMinor(s.getOwedMinor(), currency)))
-                .toList();
-        return new ExpenseDto(e.getId(), e.getDescription(), Money.fromMinor(e.getAmountMinor(), currency),
-                user(e.getPaidBy()), user(e.getCreatedBy()), e.getSplitType(), e.getExpenseDate(), splits);
+    public record MeUpdateRequest(
+            @NotNull @Size(min = 1, max = 60) @Pattern(regexp = PLAIN_TEXT, message = PLAIN_TEXT_MESSAGE) String label,
+            @NotNull @Pattern(regexp = "[A-Z]{3}", message = "must be a three-letter upper-case currency code")
+            String defaultCurrency) {
+    }
+
+    public record PersonDto(UUID id, String name, String emailMasked, @JsonProperty("isSelf") boolean isSelf) {
+    }
+
+    public record PersonPage(List<PersonDto> items, @JsonInclude(JsonInclude.Include.ALWAYS) String nextBefore) {
+    }
+
+    public record CurrencyNet(String currency, long netMinor) {
+    }
+
+    public record PersonBalance(UUID personId, List<CurrencyNet> byCurrency) {
+    }
+
+    public record PeopleBalancesDto(List<PersonBalance> people) {
+    }
+
+    public record MemberDto(UUID personId, String name) {
+    }
+
+    public record GroupSummaryDto(UUID id, String name, String currency, int memberCount, long myBalanceMinor) {
+    }
+
+    public record GroupDetailDto(
+            UUID id, String name, String currency, int memberCount, long myBalanceMinor, long version,
+            List<MemberDto> members) {
+    }
+
+    public record GroupPage(List<GroupSummaryDto> items, @JsonInclude(JsonInclude.Include.ALWAYS) String nextBefore) {
+    }
+
+    public record GroupCreateRequest(
+            @NotNull @Size(min = 1, max = 60) @Pattern(regexp = PLAIN_TEXT, message = PLAIN_TEXT_MESSAGE) String name,
+            @NotNull @Pattern(regexp = "[A-Z]{3}", message = "must be a three-letter upper-case currency code")
+            String currency,
+            @Size(max = 29, message = "must list at most 29 people") @UniqueElements(message = "must list each person once")
+            List<@NotNull UUID> memberIds) {
+    }
+
+    public record GroupUpdateRequest(
+            @NotNull @Size(min = 1, max = 60) @Pattern(regexp = PLAIN_TEXT, message = PLAIN_TEXT_MESSAGE) String name,
+            @NotNull @Pattern(regexp = "[A-Z]{3}", message = "must be a three-letter upper-case currency code")
+            String currency,
+            @NotNull @PositiveOrZero Long version) {
+    }
+
+    public record CurrencyTotal(String currency, long owedToMeMinor, long iOweMinor) {
+    }
+
+    public record OverviewDto(MeDto me, List<GroupSummaryDto> groups, List<CurrencyTotal> totals) {
     }
 }

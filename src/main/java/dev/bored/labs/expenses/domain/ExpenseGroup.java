@@ -1,20 +1,20 @@
 package dev.bored.labs.expenses.domain;
 
+import dev.bored.common.util.StringUtils;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.JoinColumn;
-import jakarta.persistence.JoinTable;
-import jakarta.persistence.ManyToMany;
-import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
-import java.util.LinkedHashSet;
-import java.util.Set;
+import java.util.UUID;
 
+/**
+ * A group of the owner's people that share expenses in one currency. {@code version} is the optimistic-lock counter the
+ * API returns and expects back on edits; adding or removing members does not change it.
+ */
 @Entity
 @Table(schema = "expenses", name = "expense_group")
 public class ExpenseGroup {
@@ -23,40 +23,41 @@ public class ExpenseGroup {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, length = 100)
+    @Column(name = "public_id", nullable = false, updatable = false)
+    private UUID publicId = UUID.randomUUID();
+
+    @Column(name = "owner_sub", nullable = false, updatable = false)
+    private UUID ownerSub;
+
+    @Column(nullable = false, length = 60)
     private String name;
 
     /** ISO 4217 code. Every amount in the group is in this one currency. */
     @Column(nullable = false, length = 3)
     private String currency;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "created_by")
-    private AppUser createdBy;
+    @Version
+    private long version;
 
-    @Column(name = "created_at", nullable = false)
+    @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
-
-    @ManyToMany(fetch = FetchType.LAZY)
-    @JoinTable(schema = "expenses", name = "group_member",
-            joinColumns = @JoinColumn(name = "group_id"),
-            inverseJoinColumns = @JoinColumn(name = "user_id"))
-    private Set<AppUser> members = new LinkedHashSet<>();
 
     protected ExpenseGroup() {}
 
-    public ExpenseGroup(String name, String currency, AppUser createdBy) {
-        this.name = name;
+    public ExpenseGroup(UUID ownerSub, String name, String currency) {
+        this.ownerSub = ownerSub;
+        this.name = StringUtils.trimSafe(name);
         this.currency = currency;
-        this.createdBy = createdBy;
     }
 
-    public void setName(String name) { this.name = name; }
-    public void setCurrency(String currency) { this.currency = currency; }
+    public void update(String name, String currency) {
+        this.name = StringUtils.trimSafe(name);
+        this.currency = currency;
+    }
 
     public Long getId() { return id; }
+    public UUID getPublicId() { return publicId; }
     public String getName() { return name; }
     public String getCurrency() { return currency; }
-    public AppUser getCreatedBy() { return createdBy; }
-    public Set<AppUser> getMembers() { return members; }
+    public long getVersion() { return version; }
 }

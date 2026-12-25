@@ -33,12 +33,13 @@ public class SecurityConfig {
     /**
      * Defines the HTTP security filter chain.
      *
-     * @param http the {@link HttpSecurity} to configure
+     * @param http   the {@link HttpSecurity} to configure
+     * @param errors answers 401 and 403 with the same JSON body as every other error
      * @return the built {@link SecurityFilterChain}
      * @throws Exception if configuration fails
      */
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http, SecurityErrorHandlers errors) throws Exception {
         return http
                 .cors(Customizer.withDefaults())
                 .csrf(csrf -> csrf.disable())
@@ -56,7 +57,10 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()
                         // Everything else (POST, PUT, DELETE) requires a valid JWT
                         .anyRequest().authenticated())
+                .exceptionHandling(e -> e.authenticationEntryPoint(errors).accessDeniedHandler(errors))
                 .oauth2ResourceServer(oauth2 -> oauth2
+                        .authenticationEntryPoint(errors)
+                        .accessDeniedHandler(errors)
                         .bearerTokenResolver(forwardedFirstBearerResolver())
                         .jwt(Customizer.withDefaults()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

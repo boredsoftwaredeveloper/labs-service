@@ -1,207 +1,167 @@
 package dev.bored.labs.expenses.service;
 
-import dev.bored.labs.expenses.domain.AppUser;
 import dev.bored.labs.expenses.domain.ExpenseGroup;
-import dev.bored.common.exception.ForbiddenException;
-import dev.bored.common.exception.NotFoundException;
-import dev.bored.common.exception.InvalidRequestException;
-import dev.bored.labs.expenses.logic.Money;
-import dev.bored.labs.expenses.logic.Transfer;
-import dev.bored.labs.expenses.repo.ExpenseRepository;
+import dev.bored.labs.expenses.domain.GroupMember;
+import dev.bored.labs.expenses.domain.Person;
+import dev.bored.labs.expenses.limits.Limits;
+import dev.bored.labs.expenses.logic.Currencies;
+import dev.bored.labs.expenses.logic.Cursor;
+import dev.bored.labs.expenses.query.BalanceQueries;
+import dev.bored.labs.expenses.query.GroupQueries;
+import dev.bored.labs.expenses.query.GroupQueries.GroupHead;
+import dev.bored.labs.expenses.query.GroupQueries.GroupRow;
+import dev.bored.labs.expenses.query.GroupQueries.MemberRow;
+import dev.bored.labs.expenses.repo.GroupMemberRepository;
 import dev.bored.labs.expenses.repo.GroupRepository;
-import dev.bored.labs.expenses.repo.SettlementRepository;
-import dev.bored.labs.expenses.web.Dtos;
-import dev.bored.labs.expenses.web.Dtos.AddMemberRequest;
-import dev.bored.labs.expenses.web.Dtos.BalanceDto;
-import dev.bored.labs.expenses.web.Dtos.BalancesDto;
-import dev.bored.labs.expenses.web.Dtos.CreateGroupRequest;
+import dev.bored.labs.expenses.repo.PersonRepository;
+import dev.bored.labs.expenses.web.Dtos.GroupCreateRequest;
 import dev.bored.labs.expenses.web.Dtos.GroupDetailDto;
+import dev.bored.labs.expenses.web.Dtos.GroupPage;
 import dev.bored.labs.expenses.web.Dtos.GroupSummaryDto;
-import dev.bored.labs.expenses.web.Dtos.UpdateGroupRequest;
-import dev.bored.labs.expenses.web.Dtos.TransferDto;
-import dev.bored.labs.expenses.web.Dtos.UserDto;
-import java.util.HashMap;
+import dev.bored.labs.expenses.web.Dtos.GroupUpdateRequest;
+import dev.bored.labs.expenses.web.Dtos.MemberDto;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * Groups and their members. A group and a person are only ever found through the owner, so another account's id is
+ * answered like an unknown one. Reads are plain SQL; writes run under the account's ledger lock, with every read of the
+ * write done before its first change.
+ */
 @Service
+@RequiredArgsConstructor
 public class GroupService {
 
+    private final LedgerOwners ledger;
+    private final GroupQueries queries;
+    private final BalanceQueries balances;
     private final GroupRepository groups;
-    private final UserService users;
-    private final BalanceService balances;
-    private final ExpenseRepository expenses;
-    private final SettlementRepository settlements;
+    private final PersonRepository people;
+    private final GroupMemberRepository members;
+    private final Limits limits;
 
-    public GroupService(GroupRepository groups, UserService users, BalanceService balances,
-                        ExpenseRepository expenses, SettlementRepository settlements) {
-        this.groups = groups;
-        this.users = users;
-        this.balances = balances;
-        this.expenses = expenses;
-        this.settlements = settlements;
+    /** A page of group summaries, newest first. */
+    public GroupPage list(UUID sub, String before, Integer limit) {
+        long beforeId = Cursor.decode(before);
+        int size = Cursor.pageSize(limit);
+        Cursor.Page<GroupSummaryDto> page =
+                Cursor.page(queries.page(sub, beforeId, size + 1), size, GroupRow::id, GroupService::summary);
+        return new GroupPage(page.items(), page.nextBefore());
     }
 
-    @Transactional(readOnly = true)
-    public List<GroupSummaryDto> list(AppUser me) {
-        return groups.findAllForUser(me.getId()).stream()
-                .map(g -> new GroupSummaryDto(g.getId(), g.getName(), g.getCurrency(), g.getMembers().size(),
-                        Money.fromMinor(balances.netBalances(g).getOrDefault(me.getId(), 0L), g.getCurrency())))
-                .toList();
+    public GroupDetailDto get(UUID sub, UUID groupId) {
+        GroupHead head = queries.group(sub, groupId).orElseThrow(Problems::groupNotFound);
+        return detail(head.publicId(), head.name(), head.currency(), head.version(), queries.members(sub, head.id()));
     }
 
-    @Transactional
-    public GroupDetailDto create(AppUser me, CreateGroupRequest req) {
-        String currency = req.currency().trim().toUpperCase(Locale.ROOT);
-        Money.digits(currency); // rejects unknown currency codes
-        String name = req.name().trim();
-        if (name.isEmpty()) {
-            throw new InvalidRequestException("Give the group a name.");
-        }
-        ExpenseGroup group = new ExpenseGroup(name, currency, me);
-        group.getMembers().add(me);
-        if (req.memberEmails() != null) {
-            for (String email : req.memberEmails()) {
-                group.getMembers().add(users.findOrCreate(email, null, false));
+    /** Creates the group with the owner's own person and the listed people as members. */
+    public GroupDetailDto create(UUID sub, GroupCreateRequest request) {
+        String currency = Currencies.require(request.currency());
+        List<UUID> wanted = request.memberIds() == null ? List.of() : request.memberIds();
+        return ledger.write(sub, owner -> {
+            if (groups.countByOwnerSub(sub) >= limits.groups()) {
+                throw Problems.groupsLimit(limits.groups());
             }
-        }
-        return detail(groups.save(group));
-    }
-
-    @Transactional(readOnly = true)
-    public GroupDetailDto get(AppUser me, long groupId) {
-        return detail(requireMember(groupId, me.getId()));
-    }
-
-    @Transactional
-    public GroupDetailDto addMember(AppUser me, long groupId, AddMemberRequest req) {
-        ExpenseGroup group = requireMember(groupId, me.getId());
-        group.getMembers().add(users.findOrCreate(req.email(), null, false)); // adding an existing member is a no-op
-        return detail(group);
-    }
-
-    /** Rename a group, or change its currency while it has no money in it (changing it later would silently re-label amounts). */
-    @Transactional
-    public GroupDetailDto update(AppUser me, long groupId, UpdateGroupRequest req) {
-        ExpenseGroup group = requireMember(groupId, me.getId());
-        if (req.name() != null) {
-            String name = req.name().trim();
-            if (name.isEmpty()) {
-                throw new InvalidRequestException("Give the group a name.");
+            Person self = people.findByOwnerSubAndSelfTrue(sub).orElseThrow();
+            List<UUID> otherIds = new LinkedHashSet<>(wanted).stream().filter(id -> !id.equals(self.getPublicId())).toList();
+            List<Person> others = otherIds.isEmpty() ? List.of() : people.findAllByOwnerSubAndPublicIdIn(sub, otherIds);
+            if (others.size() != otherIds.size()) {
+                throw Problems.personNotFound();
             }
-            group.setName(name);
-        }
-        if (req.currency() != null) {
-            String currency = req.currency().trim().toUpperCase(Locale.ROOT);
-            Money.digits(currency); // rejects unknown currency codes
-            if (!currency.equals(group.getCurrency())) {
-                if (expenses.existsByExpenseGroupId(groupId) || settlements.existsByExpenseGroupId(groupId)) {
-                    throw new InvalidRequestException(
-                            "The currency can’t change once the group has expenses or payments. Create a new group instead.");
-                }
-                group.setCurrency(currency);
+            if (others.size() + 1 > limits.membersPerGroup()) {
+                throw Problems.membersLimit(limits.membersPerGroup());
             }
-        }
-        return detail(group);
+            ExpenseGroup group = groups.save(new ExpenseGroup(sub, request.name(), currency));
+            List<Person> everyone = new ArrayList<>(others);
+            everyone.add(self);
+            everyone.sort(Comparator.comparingLong(Person::getId));
+            members.saveAll(everyone.stream().map(person -> new GroupMember(sub, group.getId(), person.getId())).toList());
+            return detail(group, everyone.stream()
+                    .map(person -> new MemberRow(person.getId(), person.getPublicId(), person.getName(), person.isSelf(), 0))
+                    .toList());
+        });
     }
 
-    /**
-     * Takes a person out of the group: yourself (leave), or anyone if you created the group. They must be settled up, because
-     * balances are worked out from the group's members and an outstanding debt would otherwise disappear from view.
-     */
-    @Transactional
-    public void removeMember(AppUser me, long groupId, long userId) {
-        ExpenseGroup group = requireMember(groupId, me.getId());
-        AppUser target = group.getMembers().stream().filter(m -> m.getId().equals(userId)).findFirst()
-                .orElseThrow(() -> new NotFoundException("That person isn’t in this group."));
-        boolean self = target.getId().equals(me.getId());
-        if (!self && !group.getCreatedBy().getId().equals(me.getId())) {
-            throw new ForbiddenException("Only the person who created the group can remove others. You can leave the group yourself.");
-        }
-        if (group.getMembers().size() <= 1) {
-            throw new InvalidRequestException("You’re the only person in this group. Delete the group instead.");
-        }
-        // Not just a zero total: "A owes R, R owes B" nets R to zero but still leaves R tied up in two debts.
-        boolean tiedUp = balances.compute(group).original().stream().anyMatch(t -> t.from() == userId || t.to() == userId);
-        if (tiedUp) {
-            String name = target.getDisplayName() != null && !target.getDisplayName().isBlank() ? target.getDisplayName() : target.getEmail();
-            throw new InvalidRequestException((self ? "You still owe or are owed" : name + " still owes or is owed")
-                    + " money in this group. Record the payments first, then " + (self ? "leave" : "remove them") + ".");
-        }
-        group.getMembers().remove(target);
+    /** Replaces the name and the currency; the currency is locked once the group has expenses or settlements. */
+    public GroupDetailDto update(UUID sub, UUID groupId, GroupUpdateRequest request) {
+        String currency = Currencies.require(request.currency());
+        return ledger.write(sub, owner -> {
+            ExpenseGroup group = groups.findByOwnerSubAndPublicId(sub, groupId).orElseThrow(Problems::groupNotFound);
+            if (group.getVersion() != request.version()) {
+                throw Problems.staleVersion();
+            }
+            if (!group.getCurrency().equals(currency) && queries.hasExpensesOrSettlements(sub, group.getId())) {
+                throw Problems.currencyLocked();
+            }
+            List<MemberRow> memberRows = queries.members(sub, group.getId());
+            group.update(request.name(), currency);
+            groups.saveAndFlush(group);
+            return detail(group, memberRows);
+        });
     }
 
-    /** Only the creator can delete a group, and only when it is settled up unless {@code force} says they mean it. */
-    @Transactional
-    public void delete(AppUser me, long groupId, boolean force) {
-        ExpenseGroup group = requireMember(groupId, me.getId());
-        if (!group.getCreatedBy().getId().equals(me.getId())) {
-            throw new ForbiddenException("Only the person who created the group can delete it.");
-        }
-        if (!force && balances.netBalances(group).values().stream().anyMatch(v -> v != 0)) {
-            throw new InvalidRequestException(
-                    "This group isn’t settled up. Record the payments first, or delete it anyway to erase its history.");
-        }
-        settlements.deleteByExpenseGroupId(groupId);
-        expenses.deleteByExpenseGroupId(groupId);
-        groups.delete(group);
+    /** Deletes the group with everything in it; without {@code force} only when it is settled up. */
+    public void delete(UUID sub, UUID groupId, boolean force) {
+        ledger.run(sub, owner -> {
+            ExpenseGroup group = groups.findByOwnerSubAndPublicId(sub, groupId).orElseThrow(Problems::groupNotFound);
+            if (!force && balances.hasOpenBalance(sub, group.getId())) {
+                throw Problems.groupNotSettled();
+            }
+            groups.delete(group);
+        });
     }
 
-    @Transactional(readOnly = true)
-    public BalancesDto balances(AppUser me, long groupId) {
-        ExpenseGroup group = requireMember(groupId, me.getId());
-        BalanceService.Result result = balances.compute(group);
-        String currency = group.getCurrency();
-
-        Map<Long, AppUser> byId = new HashMap<>();
-        group.getMembers().forEach(m -> byId.put(m.getId(), m));
-
-        List<BalanceDto> rows = group.getMembers().stream().sorted(Dtos.BY_NAME)
-                .map(m -> new BalanceDto(Dtos.user(m), Money.fromMinor(result.net().getOrDefault(m.getId(), 0L), currency)))
-                .toList();
-        return new BalancesDto(currency, rows,
-                transfers(result.simplified(), byId, currency), transfers(result.original(), byId, currency));
+    /** Adds a person to the group; adding a member again changes nothing. */
+    public GroupDetailDto addMember(UUID sub, UUID groupId, UUID personId) {
+        return ledger.write(sub, owner -> {
+            ExpenseGroup group = groups.findByOwnerSubAndPublicId(sub, groupId).orElseThrow(Problems::groupNotFound);
+            Person person = people.findByOwnerSubAndPublicId(sub, personId).orElseThrow(Problems::personNotFound);
+            List<MemberRow> current = queries.members(sub, group.getId());
+            if (current.stream().anyMatch(member -> member.personId() == person.getId())) {
+                return detail(group, current);
+            }
+            if (current.size() >= limits.membersPerGroup()) {
+                throw Problems.membersLimit(limits.membersPerGroup());
+            }
+            members.save(new GroupMember(sub, group.getId(), person.getId()));
+            List<MemberRow> all = new ArrayList<>(current);
+            all.add(new MemberRow(person.getId(), person.getPublicId(), person.getName(), person.isSelf(), 0));
+            all.sort(Comparator.comparingLong(MemberRow::personId));
+            return detail(group, all);
+        });
     }
 
-    /** Group if it exists and the person belongs to it. Otherwise "not found", so outsiders can't probe for group ids. */
-    @Transactional(readOnly = true)
-    public ExpenseGroup requireMember(long groupId, long userId) {
-        ExpenseGroup group = groups.findById(groupId).orElseThrow(() -> new NotFoundException("That group doesn’t exist."));
-        if (!groups.isMember(groupId, userId)) {
-            throw new NotFoundException("That group doesn’t exist.");
-        }
-        return group;
+    /** Removes a person from the group, unless they have expenses or payments in it. */
+    public void removeMember(UUID sub, UUID groupId, UUID personId) {
+        ledger.run(sub, owner -> {
+            ExpenseGroup group = groups.findByOwnerSubAndPublicId(sub, groupId).orElseThrow(Problems::groupNotFound);
+            Person person = people.findByOwnerSubAndPublicId(sub, personId).orElseThrow(Problems::personNotFound);
+            if (balances.hasActivity(sub, group.getId(), person.getId())) {
+                throw Problems.memberHasActivity();
+            }
+            if (members.deleteByOwnerSubAndGroupIdAndPersonId(sub, group.getId(), person.getId()) == 0) {
+                throw Problems.notAMember();
+            }
+        });
     }
 
-    /** Group members keyed by lower-case email, for resolving "paid by" and "split with" addresses. */
-    public Map<String, AppUser> membersByEmail(ExpenseGroup group) {
-        Map<String, AppUser> map = new HashMap<>();
-        group.getMembers().forEach(m -> map.put(m.getEmail(), m));
-        return map;
+    static GroupSummaryDto summary(GroupRow row) {
+        return new GroupSummaryDto(row.publicId(), row.name(), row.currency(), row.memberCount(), row.myBalanceMinor());
     }
 
-    /** Resolves an email to a member of the group, with a message that tells the user how to fix it. */
-    public AppUser memberOrFail(Map<String, AppUser> members, String email) {
-        String normalized = UserService.normalize(email);
-        AppUser member = members.get(normalized);
-        if (member == null) {
-            throw new InvalidRequestException(normalized + " isn’t in this group yet. Add them to the group first.");
-        }
-        return member;
+    private static GroupDetailDto detail(ExpenseGroup group, List<MemberRow> members) {
+        return detail(group.getPublicId(), group.getName(), group.getCurrency(), group.getVersion(), members);
     }
 
-    private GroupDetailDto detail(ExpenseGroup g) {
-        List<UserDto> members = g.getMembers().stream().sorted(Dtos.BY_NAME).map(Dtos::user).toList();
-        return new GroupDetailDto(g.getId(), g.getName(), g.getCurrency(), members, Dtos.user(g.getCreatedBy()));
-    }
-
-    private static List<TransferDto> transfers(List<Transfer> list, Map<Long, AppUser> byId, String currency) {
-        return list.stream()
-                .map(t -> new TransferDto(Dtos.user(byId.get(t.from())), Dtos.user(byId.get(t.to())),
-                        Money.fromMinor(t.amountMinor(), currency)))
-                .toList();
+    /** The owner's own balance is the net of the own person among the members, 0 when it is not one of them. */
+    private static GroupDetailDto detail(UUID id, String name, String currency, long version, List<MemberRow> members) {
+        long mine = members.stream().filter(MemberRow::self).mapToLong(MemberRow::netMinor).findFirst().orElse(0);
+        List<MemberDto> shown = members.stream().map(member -> new MemberDto(member.publicId(), member.name())).toList();
+        return new GroupDetailDto(id, name, currency, members.size(), mine, version, shown);
     }
 }
