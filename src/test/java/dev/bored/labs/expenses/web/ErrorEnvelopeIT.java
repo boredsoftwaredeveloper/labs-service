@@ -1,15 +1,21 @@
 package dev.bored.labs.expenses.web;
 
 import static dev.bored.labs.support.Tokens.as;
+import static dev.bored.labs.support.Tokens.asWithClaims;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.startsWith;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import dev.bored.labs.config.SecurityErrorHandlers;
 import dev.bored.labs.support.AbstractIntegrationTest;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +25,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /** Every error a client can get has the one body of the contract: {@code status, error, message, timestamp, path}. */
 class ErrorEnvelopeIT extends AbstractIntegrationTest {
@@ -90,5 +97,67 @@ class ErrorEnvelopeIT extends AbstractIntegrationTest {
         assertThat(response.getContentAsString())
                 .contains("\"status\":403", "\"error\":\"Forbidden\"", "\"message\":\"Access denied\"",
                         "\"timestamp\"", "\"path\":\"/api/v1/expenses/overview\"");
+    }
+
+    @Test
+    void aRuleBrokenInTheBodyIs400WithTheEnvelope() throws Exception {
+        ResultActions result = mvc.perform(put(API + "/me").with(as(UUID.randomUUID()))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"\",\"defaultCurrency\":\"INR\"}"));
+
+        result.andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value(startsWith("Check the details you entered: label")))
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.path").isString());
+    }
+
+    @Test
+    void aBadIdIs400WithTheEnvelope() throws Exception {
+        ResultActions result = mvc.perform(delete(API + "/people/not-an-id").with(as(UUID.randomUUID())));
+
+        assertEnvelope(result, 400, "Bad Request", "That id isn't valid.");
+    }
+
+    @Test
+    void anUnknownIdIs404WithTheEnvelope() throws Exception {
+        ResultActions result = mvc.perform(delete(API + "/people/" + UUID.randomUUID()).with(as(UUID.randomUUID())));
+
+        assertEnvelope(result, 404, "Not Found", "That person does not exist.");
+    }
+
+    @Test
+    void aConflictIs409WithTheEnvelope() throws Exception {
+        UUID sub = UUID.randomUUID();
+        String self = json(mvc.perform(get(API + "/me").with(as(sub)))).get("selfPersonId").asText();
+
+        ResultActions result = mvc.perform(delete(API + "/people/" + self).with(as(sub)));
+
+        assertEnvelope(result, 409, "Conflict", "The id is the owner's own record. It cannot be deleted.");
+    }
+
+    @Test
+    void noResponseRepeatsTheClaimsOfTheToken() throws Exception {
+        UUID sub = UUID.randomUUID();
+        Map<String, Object> claims = Map.of(
+                "email", "claim.email@example.test", "email_verified", true, "name", "Claim Name",
+                "given_name", "ClaimGiven", "preferred_username", "claim.user");
+        List<MockHttpServletRequestBuilder> requests = List.of(
+                get(API + "/me"),
+                put(API + "/me").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"Asha\",\"defaultCurrency\":\"INR\"}"),
+                put(API + "/me").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"\",\"defaultCurrency\":\"INR\"}"),
+                get(API + "/people"),
+                post(API + "/people").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Ben\",\"email\":\"ben@example.com\"}"),
+                put(API + "/people/" + UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Ben\"}"),
+                delete(API + "/people/not-an-id"),
+                delete(API + "/people/" + UUID.randomUUID()),
+                post(API + "/people").contentType(MediaType.APPLICATION_JSON).content(OVERSIZED_BODY));
+
+        for (MockHttpServletRequestBuilder request : requests) {
+            String body = mvc.perform(request.with(asWithClaims(sub, claims))).andReturn().getResponse().getContentAsString();
+
+            assertThat(body).doesNotContain(sub.toString(), "claim.email@example.test", "Claim Name", "ClaimGiven",
+                    "claim.user");
+        }
     }
 }

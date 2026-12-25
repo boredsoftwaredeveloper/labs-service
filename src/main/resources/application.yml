@@ -49,9 +49,6 @@ spring.security.oauth2.resourceserver.jwt:
   audiences: bored-api
 
 bored:
-  cors:
-    # Expenses uses PUT and PATCH; common-lib's default method list has no PATCH.
-    methods: GET,POST,PUT,PATCH,DELETE,OPTIONS
   security:
     revocation:
       url: ${AUTH_ISSUER:http://localhost:8083}/api/revoked-sessions
