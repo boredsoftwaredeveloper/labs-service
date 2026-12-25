@@ -8,7 +8,7 @@ The home of the apps I build on the side, shown in their own section of [boredso
 
 ## Quick start
 
-Needs JDK 21. `common-lib` comes from GitHub Packages, so Gradle needs a token with `read:packages`. Put it in `~/.gradle/gradle.properties`:
+Needs JDK 21 and, for the tests, Docker: they run on a real PostgreSQL 17 that Testcontainers starts in a container. `common-lib` comes from GitHub Packages, so Gradle needs a token with `read:packages`. Put it in `~/.gradle/gradle.properties`:
 
 ```properties
 gpr.user=<your GitHub username>
@@ -48,11 +48,13 @@ Same as `profile-service` and `stream-service`, so the gateway treats them alike
 
 ```
 dev.bored.labs
-  config/      service-wide security
-  common/      shared by every feature: security/JwtIdentity (who is calling, from the verified token).
+  config/      service-wide security (SecurityConfig, and the JSON bodies of 401 and 403)
+  common/      shared by every feature: security/Caller (who is calling: the verified token's sub) and web/ (the JSON
+               error body, the request size limit, ConflictException, and the handler for the failures that
+               common-lib's catch-all would turn into a 500).
                Errors come from common-lib: throw NotFoundException, ForbiddenException,
                UnauthorizedException or InvalidRequestException (dev.bored.common.exception) and its handler answers.
-  expenses/    the expense splitter: domain, repo, service, logic, web, security (all of it lives here)
+  expenses/    the expense splitter: domain, repo, query, service, logic, limits, web (all of it lives here)
   <next>/      a new feature goes in its own package
 ```
 
@@ -61,12 +63,20 @@ entities (`@Table(schema = "expenses", ...)`), and its URLs live under `/api/v1/
 
 ### Expenses feature
 
-A Splitwise-style expense splitter: groups, expenses (equal, exact, percent, shares), payments, balances with
-simplified debts, friends and activity. Everything is under `/api/v1/expenses/` (`/me`, `/groups`,
-`/groups/{id}/expenses`, `/groups/{id}/settlements`, `/groups/{id}/balances`, `/friends`, `/activity`).
-It is personal data, so **every** call needs a token, reads included (`SecurityConfig` makes `/api/v1/expenses/**`
-authenticated ahead of the public-GET rule). People are matched by the token's verified `email` claim.
-The embeddable widget uses `api-base-url="/api/v1/expenses"`.
+Hisab Barabar, a Splitwise-style expense splitter. The contract is
+[docs/api/hisab-barabar-v1.openapi.yaml](docs/api/hisab-barabar-v1.openapi.yaml) and the reasoning is in the
+[ADR](docs/adr/0001-hisab-barabar-architecture.md). Every record belongs to one account: the verified token's `sub`
+(`Caller.current()`). People are the owner's own address book, never a shared directory, and an email never matches or
+links anything. Money is integers in minor units, ids are UUIDs, edits are PUT, and the id of another account is a 404,
+the same as an unknown one.
+
+So far it has `/overview`, `/me`, `/people` (with `/people/balances`), `/groups` and the members of a group; expenses,
+payments, group balances, activity, export and import come next. Everything is under `/api/v1/expenses/`. It is personal
+data, so **every** call needs a token, reads included (`SecurityConfig` makes `/api/v1/expenses/**` authenticated ahead
+of the public-GET rule). The limits are 200 people, 50 groups, 30 members per group and 16 KB per request body
+(`labs.expenses.limits.*`). Writes lock the account's `ledger_owner` row first, so two requests of one account cannot
+both get past a limit. Balances all come from the `member_net` view. The embeddable widget uses
+`api-base-url="/api/v1/expenses"`.
 
 ### Local run
 
@@ -77,7 +87,7 @@ docker run -d --name labs-db -e POSTGRES_PASSWORD=labs -p 5433:5432 postgres:17-
 SUPABASE_DB_PORT=5433 DB_USER=postgres DB_PASSWORD=labs SPRING_PROFILES_ACTIVE=local ./gradlew bootRun   # http://localhost:8084/actuator/health
 ```
 
-Flyway creates the schema on the first start. The tests need none of this: they run on an in-memory H2.
+Flyway creates the schema on the first start. The tests need none of this: they start their own PostgreSQL 17 in a container, so Docker has to be running.
 
 ## Adding a feature
 
@@ -87,7 +97,7 @@ Flyway creates the schema on the first start. The tests need none of this: they 
    Hibernate only validates (`ddl-auto: validate`).
 3. Controllers under `/api/v1/<feature>/`, with `@PreAuthorize` on writes. If the data is private, add the path to
    `SecurityConfig` as `authenticated()` before the public-GET rule.
-4. Throw common-lib's exceptions for errors (no handler per feature) and use `JwtIdentity.current()` for the caller.
+4. Throw common-lib's exceptions for errors (no handler per feature) and use `Caller.current()` for the caller.
 5. A route in [api-gateway](https://github.com/boredsoftwaredeveloper/api-gateway) so the site can reach it.
 6. Update this README and the architecture notes.
 

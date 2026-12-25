@@ -1126,7 +1126,7 @@ components:
           description: When the error happened, as an RFC 3339 instant in UTC.
         path:
           type: string
-          description: The request path.
+          description: The request path. Always present; the shared handler leaves it empty, so do not rely on it.
           examples: [/api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18]
     Me:
       type: object

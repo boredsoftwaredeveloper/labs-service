@@ -44,7 +44,9 @@ Every row belongs to exactly one account (`owner_sub`, the token's `sub`; auth-s
 is the account's UUID). People are the owner's own records: a name (up to
 60 characters) and an optional email. They are never a shared directory, and an email match never links or merges anything.
 This replaces the global, email-keyed user table. Child tables use composite foreign keys `(owner_sub, parent)`, so even an
-application bug cannot point a row at another owner's person or group. Row level security is enabled with no policies, so
+application bug cannot point a row at another owner's person or group. The foreign keys that point at `person` and
+`group_member` are deferred to commit, so deleting a group or an owner can cascade through them in any order; they are
+still enforced. Row level security is enabled with no policies, so
 any future exposure through the database's data API is deny by default. Public ids are random UUIDs, and a foreign or
 unknown id answers 404, which makes probing useless.
 
