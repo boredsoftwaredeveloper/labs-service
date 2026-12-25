@@ -1,0 +1,6 @@
+# Local development only: activate with SPRING_PROFILES_ACTIVE=local.
+# Connects to a Postgres on localhost without TLS (production uses the Supabase pooler with TLS). Tokens come from the
+# auth service at AUTH_ISSUER (default http://localhost:8083), as for profile-service and stream-service.
+spring:
+  datasource:
+    url: jdbc:postgresql://${SUPABASE_DB_HOST:localhost}:${SUPABASE_DB_PORT:5432}/${SUPABASE_DB_NAME:postgres}?sslmode=disable

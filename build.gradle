@@ -43,8 +43,7 @@ dependencies {
     // Every database change goes through a Flyway migration (db/migration/<feature>/); Hibernate only validates.
     implementation 'org.flywaydb:flyway-core'
     runtimeOnly 'org.flywaydb:flyway-database-postgresql'
-    // H2 only for the local "dev" profile and tests; never packaged into the deployable jar
-    developmentOnly 'com.h2database:h2'
+    // H2 only for the tests (in-memory, PostgreSQL mode); never packaged into the deployable jar
     testRuntimeOnly 'com.h2database:h2'
 
     // Security (OAuth2 Resource Server: validates the tokens issued by the auth service)
@@ -82,8 +81,7 @@ jacocoTestReport {
                             '**/*Application.class',
                             '**/config/**',
                             '**/dto/**',
-                            '**/web/Dtos*',
-                            '**/common/dev/**'
+                            '**/web/Dtos*'
                     ])
                 })
         )
@@ -99,8 +97,7 @@ jacocoTestCoverageVerification {
                     'dev.bored.labs.LabsServiceApplication',
                     'dev.bored.labs.config.*',
                     'dev.bored.labs.dto.*',
-                    'dev.bored.labs.expenses.web.Dtos*',
-                    'dev.bored.labs.common.dev.*'
+                    'dev.bored.labs.expenses.web.Dtos*'
             ]
 
             limit {
