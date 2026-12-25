@@ -15,10 +15,13 @@ import org.springframework.context.annotation.Profile;
 @Configuration
 public class DevSigningKey {
 
+    /** One generator for the life of the app; creating a new one per call is wasteful and discouraged. */
+    private static final SecureRandom RANDOM = new SecureRandom();
+
     @Bean
     SecretKey hmacSigningKey() {
         byte[] bytes = new byte[32];
-        new SecureRandom().nextBytes(bytes);
+        RANDOM.nextBytes(bytes);
         return new SecretKeySpec(bytes, "HmacSHA256");
     }
 }
