@@ -4,6 +4,8 @@ The home of the apps I build on the side, shown in their own section of [boredso
 
 **Status: first feature in.** The service starts, validates tokens from the auth service, answers `/actuator/health` and serves the expense splitter (below) from its own schema in the shared Postgres. There is no gateway route yet, so the site cannot reach it. Progress is tracked on the [project board](https://github.com/orgs/boredsoftwaredeveloper/projects/1) (cards starting with "Labs").
 
+**Docs:** the Hisab Barabar [architecture decision record](docs/adr/0001-hisab-barabar-architecture.md) and [API contract](docs/api/hisab-barabar-v1.openapi.yaml) (OpenAPI 3.1).
+
 ## Quick start
 
 Needs JDK 21. `common-lib` comes from GitHub Packages, so Gradle needs a token with `read:packages`. Put it in `~/.gradle/gradle.properties`:
