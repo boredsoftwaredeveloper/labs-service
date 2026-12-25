@@ -1,44 +1,32 @@
 package dev.bored.labs.expenses.logic;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import dev.bored.common.exception.InvalidRequestException;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
-import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class MoneyTest {
 
     @Test
-    void convertsToAndFromMinorUnits() {
-        assertEquals(1250, Money.toMinor(new BigDecimal("12.50"), "USD"));
-        assertEquals(1200, Money.toMinor(new BigDecimal("12"), "USD"));
-        assertEquals(100, Money.toMinor(new BigDecimal("100"), "JPY"));
-        assertEquals("12.50", Money.fromMinor(1250, "USD").toPlainString());
-        assertEquals("100", Money.fromMinor(100, "JPY").toPlainString());
+    void theLargestAmountIsOneHundredBillionMinorUnits() {
+        assertThat(Money.MAX_MINOR).isEqualTo(100_000_000_000L);
     }
 
-    @Test
-    void rejectsExtraPrecisionAndHugeAmounts() {
-        assertThrows(InvalidRequestException.class, () -> Money.toMinor(new BigDecimal("12.505"), "USD"));
-        assertThrows(InvalidRequestException.class, () -> Money.toMinor(new BigDecimal("100.5"), "JPY"));
-        assertThrows(InvalidRequestException.class, () -> Money.toMinor(new BigDecimal("999999999999999"), "USD"));
+    @ParameterizedTest
+    @ValueSource(longs = {1, 2, 10_001, 99_999_999_999L, 100_000_000_000L})
+    void anAmountFromOneToTheMaximumIsAccepted(long amountMinor) {
+        assertThatCode(() -> Money.requireAmount(amountMinor)).doesNotThrowAnyException();
     }
 
-    @Test
-    void trailingZerosBeyondPrecisionAreHarmless() {
-        assertEquals(1250, Money.toMinor(new BigDecimal("12.5000"), "USD"));
-    }
-
-    @Test
-    void rejectsAnUnknownCurrencyAndFallsBackToTwoDigitsWhenACurrencyHasNoMinorUnit() {
-        assertThrows(InvalidRequestException.class, () -> Money.digits("ZZZ"));
-        assertEquals(2, Money.digits("XXX"));
-    }
-
-    @Test
-    void rejectsAnAmountBeyondTheRangeOfALong() {
-        assertThrows(InvalidRequestException.class, () -> Money.toMinor(new BigDecimal("99999999999999999999"), "USD"));
+    @ParameterizedTest
+    @ValueSource(longs = {0, -1, -100_000_000_000L, 100_000_000_001L, Long.MIN_VALUE, Long.MAX_VALUE})
+    void anAmountOutOfRangeIsRefusedWithoutRepeatingIt(long amountMinor) {
+        assertThatThrownBy(() -> Money.requireAmount(amountMinor))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("The amount must be a whole number from 1 to 100000000000.");
     }
 }
