@@ -18,6 +18,9 @@ spring:
       maximum-pool-size: 5
       minimum-idle: 1
       connection-timeout: 10000
+      # A write waits for the account's ledger lock at most 3 s (then it is answered 409) instead of holding one of the
+      # 5 pooled connections for good.
+      connection-init-sql: "SET lock_timeout = '3s'"
   jpa:
     open-in-view: false
     hibernate:
@@ -25,6 +28,9 @@ spring:
       ddl-auto: validate
     properties:
       hibernate.jdbc.time_zone: UTC
+      # Adding several members is one round trip, not one each (the database is far from Cloud Run).
+      hibernate.jdbc.batch_size: 30
+      hibernate.order_inserts: true
 
   flyway:
     enabled: true

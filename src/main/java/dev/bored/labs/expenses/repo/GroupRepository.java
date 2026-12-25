@@ -1,16 +1,20 @@
 package dev.bored.labs.expenses.repo;
 
 import dev.bored.labs.expenses.domain.ExpenseGroup;
-import java.util.List;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.data.repository.Repository;
 
-public interface GroupRepository extends JpaRepository<ExpenseGroup, Long> {
+public interface GroupRepository extends Repository<ExpenseGroup, Long> {
 
-    @Query("select g from ExpenseGroup g join g.members m where m.id = :userId order by g.createdAt desc, g.id desc")
-    List<ExpenseGroup> findAllForUser(@Param("userId") Long userId);
+    Optional<ExpenseGroup> findByOwnerSubAndPublicId(UUID ownerSub, UUID publicId);
 
-    @Query("select count(g) > 0 from ExpenseGroup g join g.members m where g.id = :groupId and m.id = :userId")
-    boolean isMember(@Param("groupId") Long groupId, @Param("userId") Long userId);
+    long countByOwnerSub(UUID ownerSub);
+
+    <S extends ExpenseGroup> S save(S group);
+
+    /** Writes now, so the new {@code version} is known before the transaction ends. */
+    <S extends ExpenseGroup> S saveAndFlush(S group);
+
+    void delete(ExpenseGroup group);
 }
