@@ -1,0 +1,41 @@
+spring:
+  application:
+    name: labs-service
+
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+  jackson:
+    default-property-inclusion: non_null
+
+# Auth: tokens issued by the auth service (same settings as profile-service).
+# Boot builds the JwtDecoder from these (no network call at startup: the keys are fetched lazily and cached).
+# ES256 + issuer + audience mean an ID token (aud bored-web) or a token from another issuer is rejected.
+# common-lib adds the roles -> ROLE_* converter and, with the URL below, the revoked-session check.
+spring.security.oauth2.resourceserver.jwt:
+  issuer-uri: ${AUTH_ISSUER:http://localhost:8083}
+  jwk-set-uri: ${AUTH_ISSUER:http://localhost:8083}/oauth2/jwks
+  jws-algorithms: ES256
+  audiences: bored-api
+
+bored:
+  security:
+    revocation:
+      url: ${AUTH_ISSUER:http://localhost:8083}/api/revoked-sessions
+
+server:
+  port: ${PORT:8084}
+  shutdown: graceful
+
+# LOG_FORMAT env var flips structured JSON on in Cloud Run (common-lib's CloudLoggingStructuredLogFormatter).
+# Left empty locally so dev logs stay human-readable.
+logging:
+  structured:
+    format:
+      console: ${LOG_FORMAT:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

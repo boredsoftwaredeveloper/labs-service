@@ -1,0 +1,101 @@
+name: Labs Service CI/CD
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  GCP_PROJECT: boredsoftwaredev
+  GCP_REGION: us-central1
+  AR_REPO: backend
+  SERVICE_NAME: labs-service
+  RUNTIME_SA: run-labs@boredsoftwaredev.iam.gserviceaccount.com
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Java
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: 'corretto'
+          java-version: '21'
+
+      - name: Grant execute permission
+        run: chmod +x gradlew
+
+      - name: Build & test
+        run: ./gradlew clean check
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy:
+    needs: build
+    # Deploys only while the repository variable DEPLOY_ENABLED is "true" (Settings > Secrets and variables > Actions).
+    if: github.event_name == 'push' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    # Only the deploy job may mint a cloud identity token; pull-request builds cannot.
+    permissions:
+      id-token: write
+      contents: read
+      packages: read
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: projects/849094850972/locations/global/workloadIdentityPools/github/providers/github-provider
+          service_account: github-deployer@boredsoftwaredev.iam.gserviceaccount.com
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+
+      - name: Configure Docker
+        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev
+
+      - name: Build Docker image
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKER_BUILDKIT: "1"
+        run: |
+          docker build \
+            --secret id=gh_actor,env=GITHUB_ACTOR \
+            --secret id=gh_token,env=GITHUB_TOKEN \
+            -t ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }} .
+
+      - name: Push Docker image
+        run: |
+          docker push ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+
+      # --update-* never touches variables set once on the service by hand. The service is private: only the gateway's
+      # identity may invoke it (granted once with roles/run.invoker).
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud run deploy ${{ env.SERVICE_NAME }} \
+            --image ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }} \
+            --region ${{ env.GCP_REGION }} \
+            --platform managed \
+            --no-allow-unauthenticated \
+            --service-account=${{ env.RUNTIME_SA }} \
+            --min-instances=0 \
+            --max-instances=2 \
+            --memory=1Gi \
+            --cpu=1 \
+            --cpu-boost \
+            --concurrency=80 \
+            --timeout=60 \
+            --update-env-vars=LOG_FORMAT=dev.bored.common.logging.CloudLoggingStructuredLogFormatter,GOOGLE_CLOUD_PROJECT=${{ env.GCP_PROJECT }},AUTH_ISSUER=https://auth.boredsoftwaredeveloper.xyz

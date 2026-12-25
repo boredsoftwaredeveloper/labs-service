@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: labs-service
+
+# Dummy resource-server settings: nothing is fetched until a token is validated, and the revoked-session poll is off
+# because no revocation URL is set here.
+spring.security.oauth2.resourceserver.jwt:
+  issuer-uri: http://auth.test
+  jwk-set-uri: http://localhost:0/oauth2/jwks
+  jws-algorithms: ES256
+  audiences: bored-api
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
