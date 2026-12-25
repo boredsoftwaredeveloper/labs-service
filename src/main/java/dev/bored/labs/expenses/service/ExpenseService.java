@@ -16,9 +16,11 @@ import dev.bored.labs.expenses.web.Dtos.SplitInput;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -72,7 +74,30 @@ public class ExpenseService {
         return Dtos.expense(expenses.save(expense), group.getCurrency());
     }
 
-    private record Parsed(AppUser payer, long total, List<AppUser> participants, long[] owed) {}
+    /** What a request works out to. Package-private so its array-aware equality can be unit tested. */
+    record Parsed(AppUser payer, long total, List<AppUser> participants, long[] owed) {
+
+        // Records compare arrays by reference; owed holds amounts, so compare, hash and print its contents instead.
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Parsed p
+                    && total == p.total
+                    && Objects.equals(payer, p.payer)
+                    && Objects.equals(participants, p.participants)
+                    && Arrays.equals(owed, p.owed);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Objects.hash(payer, total, participants) + Arrays.hashCode(owed);
+        }
+
+        @Override
+        public String toString() {
+            return "Parsed[payer=" + payer + ", total=" + total + ", participants=" + participants
+                    + ", owed=" + Arrays.toString(owed) + "]";
+        }
+    }
 
     /** Validates the request against the group and works out what each person owes. Nothing is saved. */
     private Parsed parse(ExpenseGroup group, CreateExpenseRequest req) {
