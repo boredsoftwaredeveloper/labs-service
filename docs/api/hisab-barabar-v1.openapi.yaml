@@ -17,12 +17,16 @@ info:
     - **Ids** are UUID strings. A foreign or unknown id is answered with 404, so ids cannot be probed.
     - **Money** is an integer in minor units (paise, cents) in fields named `*Minor`; the group carries its ISO 4217
       currency. An amount is positive and at most 100000000000. Balances (`netMinor`) are signed: positive means owed to
-      the person, negative means owed by the person. The server never parses decimals.
+      the person, negative means owed by the person. The server never parses decimals: a number that is not a whole number
+      (`10.5`, `1e2`), or that is written as a string (`"100"`), is 400 in every field that takes one, and nothing is
+      rounded or converted.
     - **Percent** is basis points, an integer from 0 to 10000 (100% is 10000). **Shares** are integers.
-    - **Dates** are `YYYY-MM-DD`. Timestamps are RFC 3339 in UTC.
+    - **Dates** are `YYYY-MM-DD`, from 2000-01-01 to 2100-12-31; anything else (a time, a day that does not exist, a
+      number, an array) is 400. Timestamps are RFC 3339 in UTC.
     - **Edits** are PUT; there is no PATCH anywhere. Groups and expenses carry `version`: send the one you read, a stale
       one is 409.
-    - **Lists** are keyset-paged: `limit` and `before` in, `{items, nextBefore}` out.
+    - **Lists** are keyset-paged: `limit` and `before` in, `{items, nextBefore}` out. Newest first means by date, then by
+      the time of creation, then by id, so two items of one day keep the order they were made in.
     - **Errors** share one body, `{status, error, message, timestamp, path}`: the common-lib envelope.
     - **Limits** are listed in `x-limits` and enforced by the server. A body over the size limit is 413; an account that
       is already at a count limit gets 409.
@@ -38,13 +42,16 @@ info:
     Owed amounts are whole minor units and always add up to `amountMinor`.
 
     - EXACT: owed is the given value, and the values must add up to `amountMinor`.
-    - EQUAL, PERCENT and SHARES use largest-remainder rounding. A participant's weight is 1 (EQUAL), the basis points
-      (PERCENT, which must add up to 10000) or the share count (SHARES, at least one above 0). W is the sum of the weights.
+    - EQUAL, PERCENT and SHARES use largest-remainder rounding. A participant's weight is 1 (EQUAL, which takes no
+      values: sending one is 400), the basis points (PERCENT, which must add up to 10000) or the share count (SHARES, at
+      least one above 0). W is the sum of the weights.
       1. base = floor(amountMinor * weight / W) for each participant.
       2. leftover = amountMinor - sum(base); it is smaller than the number of participants.
       3. Rank participants by remainder = (amountMinor * weight) mod W, largest first. Equal remainders keep the order of
          `splits`, so the earlier participant wins.
       4. The first `leftover` participants in that ranking get one extra minor unit.
+
+    `splits` keep the order they were sent in, in the answer and in an export, because that order decides the ties.
 
     Worked examples for every split type are on `POST /groups/{groupId}/expenses` and `POST /guest/split`.
 servers:
@@ -84,7 +91,7 @@ x-limits:
     maxBodyBytes: 16384 # 16 KB, every signed-in request except POST /import
     maxImportBodyBytes: 131072 # 128 KB, POST /import only; the counts and rules still apply
   guest:
-    maxBodyBytes: 32768 # 32 KB, every guest call
+    maxBodyBytes: 131072 # 128 KB, every guest call: a full ledger of 15 people, 5 groups, 150 expenses and 75 payments with UUID refs is about 62 KB
     people: 15
     groups: 5
     membersPerGroup: 15
@@ -506,15 +513,17 @@ paths:
       summary: Add an expense
       description: |
         The server computes `owedMinor` for every participant (see "How owed amounts are rounded") and keeps the `value` you
-        sent, so an edit can reopen the expense faithfully. These rules answer 400 when broken:
+        sent, so an edit can reopen the expense faithfully. The participants keep the order you sent them in. These rules
+        answer 400 when broken:
 
         - `paidByPersonId` and every `splits[].personId` are members of the group, each person appears once in `splits`, and
           `splits` is not empty (at most 30, the member limit).
-        - `value` is null or left out for EQUAL; the owed amount for EXACT, and the values add up to `amountMinor`; basis
-          points for PERCENT, and they add up to 10000; an integer from 0 to 1000000 for SHARES, with at least one above 0.
+        - `value` is null or left out for EQUAL (a value is 400); the owed amount for EXACT, and the values add up to
+          `amountMinor`; basis points for PERCENT, and they add up to 10000; an integer from 0 to 1000000 for SHARES, with
+          at least one above 0.
 
-        A person id that is unknown or belongs to another account is 404, like an id in the path. The account holds at most
-        5000 expenses.
+        A person id that is unknown or belongs to another account is 404, like an id in the path; one of the owner's own
+        people who is not in the group is 400. The account holds at most 5000 expenses, and one group at most 1000.
       requestBody:
         required: true
         content:
@@ -539,7 +548,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict', description: "The account already holds 5000 expenses."}
+        '409': {$ref: '#/components/responses/Conflict', description: "The account already holds 5000 expenses, or the group already holds 1000."}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /groups/{groupId}/expenses/{expenseId}:
@@ -676,11 +685,14 @@ paths:
       tags: [Balances]
       summary: Get a group's balances and the ways to settle up
       description: |
-        `balances` is the net balance of each member (positive is owed, negative owes; they add up to 0). `simplified` is a
+        `balances` is the net balance of each member (positive is owed, negative owes; they add up to 0), the owner's own
+        person first and then the others, oldest first. `simplified` is a
         short list of payments that settles everyone: the true minimum while at most 18 members have a balance, a greedy
         pairing of the biggest creditor and debtor beyond that. `original` is who owes whom without simplifying; debts between
         the same two people are netted against each other. A transfer reads "`fromPersonId` pays `toPersonId`". Computed on
-        read, never cached. Bounded by the member limit (30), so it is not paged.
+        read, never cached. Bounded by the member limit (30), so it is not paged. The balances and the debts are read in
+        separate statements: when a change of the same account lands between them the answer is 409, never numbers that do
+        not fit together.
       responses:
         '200':
           description: The group's balances.
@@ -702,6 +714,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict', description: "The group changed while it was being read. Try again."}
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /activity:
     get:
@@ -709,7 +722,8 @@ paths:
       tags: [Activity]
       summary: List recent expenses and payments across all groups
       description: |
-        Newest first, by `date` and then by creation. `limit` is capped at 200. For an expense, `paidBy` paid it and
+        Newest first, by `date`, then by creation, then payments before expenses made at the same moment. `limit` is capped
+        at 200. For an expense, `paidBy` paid it and
         `myPositionMinor` is what it means for the owner: positive means the owner lent, negative means the owner owes, null
         means the owner is not involved. For a payment, `paidBy` paid `to`.
       parameters:
@@ -759,7 +773,9 @@ paths:
       description: |
         Returns one `LedgerExport` v1 document: the owner's people, groups, expenses and settlements. `POST /import` takes the
         same document. A full email address is never exported (E1); people carry `emailMasked` only, so an export does not
-        restore emails when it is imported again. The document is as large as
+        restore emails when it is imported again. Expenses and settlements come oldest first, by date and then by creation,
+        so importing the document again keeps their order; an expense carries the `value` of every participant as it was
+        sent, and `owedMinor` is recomputed on import. The document is read in one consistent state and is as large as
         the ledger, which the account limits bound.
       responses:
         '200':
@@ -833,7 +849,7 @@ paths:
         the order of `splits` and always adds up to `amountMinor`. Nothing is stored and the body is never logged.
 
         No session is needed, but the CSRF header and an allowed Origin are, and the gateway rate-limits per IP address (429
-        with `Retry-After`). Guest limits (`x-limits.guest`): body 32 KB, at most 15 splits.
+        with `Retry-After`). Guest limits (`x-limits.guest`): body 128 KB, at most 15 splits.
       requestBody:
         required: true
         content:
@@ -870,10 +886,11 @@ paths:
         and the amounts must add up to `amountMinor`. `paidByRef` and every split ref must be in the group's `memberRefs`,
         and every member ref in `people`. Person refs are unique, and so are group refs. Balances, transfers and per-person
         nets follow the conventions of `GET /groups/{groupId}/balances` and `GET /people/balances`; `totals` follow
-        `GET /overview`.
+        `GET /overview`. People, members and balances come back in the order the signed-in API lists them: the guest's own
+        person first, then the others in the order of `people`.
 
         An empty ledger (`people` and `groups` both empty) is valid; the widget sends one when the popup opens, to warm the
-        service. Guest limits (`x-limits.guest`): body 32 KB; 15 people; 5 groups; 15 members per group; 150 expenses and 75
+        service. Guest limits (`x-limits.guest`): body 128 KB; 15 people; 5 groups; 15 members per group; 150 expenses and 75
         settlements across the whole ledger. Nothing is stored and the body is never logged. No session is needed, but the
         CSRF header and an allowed Origin are, and the gateway rate-limits per IP address (429 with `Retry-After`).
       requestBody:
@@ -961,12 +978,13 @@ components:
   responses:
     BadRequest:
       description: |
-        The request is malformed or breaks a validation rule: a bad id, limit or cursor, a length, a split that does not add
-        up, a person who is not a member of the group.
+        The request is malformed or breaks a validation rule: a bad id, limit or cursor, a length, a number that is not a
+        whole number, a split that does not add up, a person who is not a member of the group. `message` is a fixed sentence
+        that never repeats what was sent.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
-          example: {status: 400, error: Bad Request, message: "The amounts add up to 11000 but the expense is 12000.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18/expenses}
+          example: {status: 400, error: Bad Request, message: "The amounts must add up to the amount of the expense.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18/expenses}
     Unauthorized:
       description: There is no valid session. It is missing, expired or was revoked; sign in again.
       content:
@@ -988,7 +1006,7 @@ components:
           schema: {$ref: '#/components/schemas/Error'}
           example: {status: 409, error: Conflict, message: "This was changed after you read it. Reload and try again.", timestamp: '2026-12-25T13:44:21.482Z', path: /api/v1/expenses/groups/4d8e1b36-a7c2-4590-b3f8-2c6a9d0e5f18}
     PayloadTooLarge:
-      description: The body is over the size limit (16 KB for signed-in calls, 128 KB for `POST /import`, 32 KB for guest calls; see `x-limits`).
+      description: The body is over the size limit (16 KB for signed-in calls, 128 KB for `POST /import` and for guest calls; see `x-limits`).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
@@ -1015,7 +1033,7 @@ components:
     LocalDate:
       type: string
       format: date
-      description: A calendar date, `YYYY-MM-DD`. A date outside the window the server accepts is 400.
+      description: A calendar date, `YYYY-MM-DD`, from 2000-01-01 to 2100-12-31. Any other date, and anything that is not a string of that form (a time, a number, an array), is 400.
       examples: ['2026-12-25']
     AmountMinor:
       type: integer
@@ -1099,8 +1117,9 @@ components:
       minimum: 0
       maximum: 100000000000
       description: |
-        Null, or left out, for EQUAL. For EXACT, the amount in minor units that the person owes. For PERCENT, basis points
-        from 0 to 10000. For SHARES, an integer from 0 to 1000000. The rules that depend on `splitType` answer 400.
+        Null, or left out, for EQUAL, which takes no values: any value is 400. For EXACT, the amount in minor units that the
+        person owes. For PERCENT, basis points from 0 to 10000. For SHARES, an integer from 0 to 1000000. The rules that
+        depend on `splitType` answer 400.
     Error:
       type: object
       description: The one error body of every labs response, the common-lib envelope.
@@ -1351,6 +1370,7 @@ components:
         splits:
           type: array
           maxItems: 30
+          description: In the order they were sent.
           items: {$ref: '#/components/schemas/ExpenseSplit'}
     ExpensePage:
       type: object

@@ -35,7 +35,9 @@ gpr.key=<a personal access token with read:packages>
 
 Same as `profile-service` and `stream-service`, so the gateway treats them alike.
 
-- `GET /api/**`, `/actuator/health` and `/actuator/info` are public.
+- `GET /api/**`, `/actuator/health` and `/actuator/info` are public, except under `/api/v1/expenses/`, which is personal
+  data and needs a token for every call. The only public route there is `POST /api/v1/expenses/guest/**`, the anonymous
+  calculators.
 - Everything else needs a valid access token; the controllers added later decide which role (`OWNER` for catalogue changes, any signed-in user for likes, comments and ideas).
 - Behind the gateway the user's token arrives in `X-Forwarded-Authorization`, because `Authorization` carries the Google identity token Cloud Run requires. `SecurityConfig` reads the forwarded header first.
 - Sessions are stateless, CSRF is off (no cookies are used), and the usual security headers are set.
@@ -54,7 +56,7 @@ dev.bored.labs
                common-lib's catch-all would turn into a 500).
                Errors come from common-lib: throw NotFoundException, ForbiddenException,
                UnauthorizedException or InvalidRequestException (dev.bored.common.exception) and its handler answers.
-  expenses/    the expense splitter: domain, repo, query, service, logic, limits, web (all of it lives here)
+  expenses/    the expense splitter: domain, repo, service, logic, limits, web (all of it lives here)
   <next>/      a new feature goes in its own package
 ```
 
@@ -70,13 +72,19 @@ Hisab Barabar, a Splitwise-style expense splitter. The contract is
 links anything. Money is integers in minor units, ids are UUIDs, edits are PUT, and the id of another account is a 404,
 the same as an unknown one.
 
-So far it has `/overview`, `/me`, `/people` (with `/people/balances`), `/groups` and the members of a group; expenses,
-payments, group balances, activity, export and import come next. Everything is under `/api/v1/expenses/`. It is personal
-data, so **every** call needs a token, reads included (`SecurityConfig` makes `/api/v1/expenses/**` authenticated ahead
-of the public-GET rule). The limits are 200 people, 50 groups, 30 members per group and 16 KB per request body
-(`labs.expenses.limits.*`). Writes lock the account's `ledger_owner` row first, so two requests of one account cannot
-both get past a limit. Balances all come from the `member_net` view. The embeddable widget uses
-`api-base-url="/api/v1/expenses"`.
+The whole contract is in: `/overview`, `/me`, `/people` (with `/people/balances`), `/groups` and the members of a group, the
+expenses and payments of a group, `/groups/{id}/balances`, `/activity`, `/export`, `/import` and `DELETE /data`, plus the two
+anonymous guest calculators `POST /guest/split` and `POST /guest/compute`. Everything is under `/api/v1/expenses/`. It is
+personal data, so **every** call needs a token, reads included (`SecurityConfig` makes `/api/v1/expenses/**` authenticated
+ahead of the public-GET rule); the one exception is `POST /guest/**`, which takes no session, keeps nothing and logs nothing
+it was sent. The limits are 200 people, 50 groups, 30 members per group, 5000 expenses (1000 in one group), 2000 payments and
+16 KB per request body, 128 KB for an import and for a guest call (`labs.expenses.limits.*`). Writes lock the account's
+`ledger_owner` row first, so two requests of one account cannot both get past a limit. Balances all come from the
+`member_net` view. Money is whole minor units in `long` arithmetic (`logic/SplitCalculator`, largest-remainder rounding with
+the ties going to the earlier participant), and the JSON of the whole API is strict about numbers: `10.5`, `"100"` and `1e2`
+are refused, never rounded. The data layer is JPA only; `QueryScopeTest` fails the build when a repository method does not
+take the owner, when a hand-written query is native or does not filter by it, or when the main code mentions JDBC or native
+SQL. The embeddable widget uses `api-base-url="/api/v1/expenses"`.
 
 ### Local run
 
