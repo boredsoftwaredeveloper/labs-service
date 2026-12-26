@@ -20,16 +20,18 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Refuses request bodies over {@link Limits#maxBodyBytes()} with a 413 before anything parses them. It never trusts the
- * {@code Content-Length} header: it reads at most one byte more than the limit itself (so a chunked body or a lying
- * header cannot slip through) and hands the bytes on to the rest of the chain. It runs after Spring Security, so a
- * request without a valid token never gets its body read.
+ * Refuses request bodies over the limit of their route with a 413 before anything parses them: the guest calculators
+ * take a whole ledger and get {@link Limits.Guest#maxBodyBytes()}, everything else {@link Limits#maxBodyBytes()}. It
+ * never trusts the {@code Content-Length} header: it reads at most one byte more than the limit itself (so a chunked
+ * body or a lying header cannot slip through) and hands the bytes on to the rest of the chain. It runs after Spring
+ * Security, so a request without a valid token never gets its body read, except where the route is public.
  */
 @Component
 @RequiredArgsConstructor
 public class BodySizeLimitFilter extends OncePerRequestFilter {
 
     private static final String PREFIX = "/api/v1/expenses/";
+    private static final String GUEST_PREFIX = PREFIX + "guest/";
 
     private final Limits limits;
     private final JsonErrors errors;
@@ -43,7 +45,7 @@ public class BodySizeLimitFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        int max = limits.maxBodyBytes();
+        int max = request.getRequestURI().startsWith(GUEST_PREFIX) ? limits.guest().maxBodyBytes() : limits.maxBodyBytes();
         if (request.getContentLengthLong() > max) {
             tooLarge(request, response);
             return;

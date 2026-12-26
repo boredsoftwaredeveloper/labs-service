@@ -100,4 +100,24 @@ final class Problems {
     static ConflictException changedWhileReading() {
         return new ConflictException("The group changed while it was being read. Try again.");
     }
+
+    static InvalidRequestException duplicateRef() {
+        return new InvalidRequestException("Each ref can be used only once.");
+    }
+
+    static InvalidRequestException memberNotAPerson() {
+        return new InvalidRequestException("Every member of a group must be one of the people.");
+    }
+
+    static InvalidRequestException selfNotAPerson() {
+        return new InvalidRequestException("selfRef must be one of the people.");
+    }
+
+    static InvalidRequestException owedMismatch() {
+        return new InvalidRequestException("The owed amounts must add up to the amount of the expense.");
+    }
+
+    static InvalidRequestException overGuestLimits() {
+        return new InvalidRequestException("That is more than guest mode allows.");
+    }
 }
