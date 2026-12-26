@@ -1,5 +1,9 @@
 package dev.bored.labs.expenses.web;
 
+import static dev.bored.labs.support.Bodies.equally;
+import static dev.bored.labs.support.Bodies.expense;
+import static dev.bored.labs.support.Bodies.expenseUpdate;
+import static dev.bored.labs.support.Bodies.settlement;
 import static dev.bored.labs.support.Tokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -34,8 +38,12 @@ class IdorIT extends AbstractIntegrationTest {
     private UUID b;
     private UUID personOfA;
     private UUID personOfB;
+    private UUID selfOfA;
+    private UUID selfOfB;
     private UUID groupOfA;
     private UUID groupOfB;
+    private UUID expenseOfA;
+    private UUID settlementOfA;
 
     /** One request that takes an id of a person. */
     private record PersonCall(String name, Function<UUID, MockHttpServletRequestBuilder> request) {
@@ -49,6 +57,10 @@ class IdorIT extends AbstractIntegrationTest {
     private record MemberCall(String name, BiFunction<UUID, UUID, MockHttpServletRequestBuilder> request) {
     }
 
+    /** One request that takes the id of a group and the id of an expense or a payment of it. */
+    private record ItemCall(String name, BiFunction<UUID, UUID, MockHttpServletRequestBuilder> request) {
+    }
+
     private static List<PersonCall> personCalls() {
         return List.of(
                 new PersonCall("PUT /people/{id}", id -> put(API + "/people/" + id)
@@ -59,6 +71,7 @@ class IdorIT extends AbstractIntegrationTest {
     private static List<GroupCall> groupCalls() {
         return List.of(
                 new GroupCall("GET /groups/{id}", id -> get(API + "/groups/" + id)),
+                new GroupCall("GET /groups/{id}/balances", id -> get(API + "/groups/" + id + "/balances")),
                 new GroupCall("PUT /groups/{id}", id -> put(API + "/groups/" + id)
                         .contentType(MediaType.APPLICATION_JSON).content(GROUP_BODY)),
                 new GroupCall("DELETE /groups/{id}", id -> delete(API + "/groups/" + id)),
@@ -81,6 +94,12 @@ class IdorIT extends AbstractIntegrationTest {
         personOfB = createPerson(b, "Ben's friend");
         groupOfA = createGroup(a, "Secret of A", "INR", personOfA);
         groupOfB = createGroup(b, "Plans of B", "USD", personOfB);
+        selfOfA = selfPerson(a);
+        selfOfB = selfPerson(b);
+        expenseOfA = UUID.fromString(addExpense(a, groupOfA,
+                expense("Secret dinner", 1_000, selfOfA, "EQUAL", "2026-12-22", equally(selfOfA, personOfA))).get("id").asText());
+        settlementOfA = UUID.fromString(addSettlement(a, groupOfA,
+                settlement(personOfA, selfOfA, 100, "2026-12-23")).get("id").asText());
     }
 
     /** The answer without what legitimately differs between two requests: the time and the path. */
@@ -200,5 +219,82 @@ class IdorIT extends AbstractIntegrationTest {
         assertThat(balancesOfB).doesNotContain(personOfA.toString());
         assertThat(json(mvc.perform(get(API + "/groups/" + groupOfB).with(as(b)))).toString())
                 .doesNotContain(personOfA.toString());
+    }
+
+    private static final String DAY = "2026-12-22";
+
+    /** What B sends to a group, with B's own people only, so that the only thing wrong is whose group it is. */
+    private List<GroupCall> groupCallsOfMoney() {
+        return List.of(
+                new GroupCall("GET /groups/{g}/expenses", group -> get(API + "/groups/" + group + "/expenses")),
+                new GroupCall("POST /groups/{g}/expenses", group -> post(API + "/groups/" + group + "/expenses")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(expense("Hijacked", 100, selfOfB, "EQUAL", DAY, equally(selfOfB)))),
+                new GroupCall("GET /groups/{g}/settlements", group -> get(API + "/groups/" + group + "/settlements")),
+                new GroupCall("POST /groups/{g}/settlements", group -> post(API + "/groups/" + group + "/settlements")
+                        .contentType(MediaType.APPLICATION_JSON).content(settlement(selfOfB, personOfB, 100, DAY))));
+    }
+
+    private List<ItemCall> itemCalls() {
+        return List.of(
+                new ItemCall("PUT /groups/{g}/expenses/{e}", (group, item) -> put(API + "/groups/" + group + "/expenses/" + item)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(expenseUpdate(0, "Hijacked", 100, selfOfB, "EQUAL", DAY, equally(selfOfB)))),
+                new ItemCall("DELETE /groups/{g}/expenses/{e}", (group, item) -> delete(API + "/groups/" + group + "/expenses/" + item)),
+                new ItemCall("DELETE /groups/{g}/settlements/{s}", (group, item) ->
+                        delete(API + "/groups/" + group + "/settlements/" + item)));
+    }
+
+    @Test
+    void anotherAccountsExpensesAndPaymentsAreAnsweredExactlyLikeOnesThatDoNotExist() throws Exception {
+        for (GroupCall call : groupCallsOfMoney()) {
+            assertThat(answer(b, call.request().apply(groupOfA))).as(call.name())
+                    .isEqualTo(answer(b, call.request().apply(UUID.randomUUID())));
+        }
+        for (ItemCall call : itemCalls()) {
+            UUID itemOfA = call.name().contains("settlements") ? settlementOfA : expenseOfA;
+            assertThat(answer(b, call.request().apply(groupOfA, itemOfA))).as(call.name() + ": foreign group and item")
+                    .isEqualTo(answer(b, call.request().apply(UUID.randomUUID(), UUID.randomUUID())));
+            assertThat(answer(b, call.request().apply(groupOfB, itemOfA))).as(call.name() + ": own group, foreign item")
+                    .isEqualTo(answer(b, call.request().apply(groupOfB, UUID.randomUUID())));
+        }
+    }
+
+    @Test
+    void anExpenseOrAPaymentCannotNameAnotherAccountsPersonAndItIsAnsweredLikeAnUnknownOne() throws Exception {
+        JsonNode expenseUnknown = answer(b, post(API + "/groups/" + groupOfB + "/expenses").contentType(MediaType.APPLICATION_JSON)
+                .content(expense("Hijacked", 100, selfOfB, "EQUAL", DAY, equally(selfOfB, UUID.randomUUID()))));
+        JsonNode expenseForeign = answer(b, post(API + "/groups/" + groupOfB + "/expenses").contentType(MediaType.APPLICATION_JSON)
+                .content(expense("Hijacked", 100, selfOfB, "EQUAL", DAY, equally(selfOfB, personOfA))));
+        JsonNode payerForeign = answer(b, post(API + "/groups/" + groupOfB + "/expenses").contentType(MediaType.APPLICATION_JSON)
+                .content(expense("Hijacked", 100, selfOfA, "EQUAL", DAY, equally(selfOfB))));
+        JsonNode paymentUnknown = answer(b, post(API + "/groups/" + groupOfB + "/settlements").contentType(MediaType.APPLICATION_JSON)
+                .content(settlement(selfOfB, UUID.randomUUID(), 100, DAY)));
+        JsonNode paymentForeign = answer(b, post(API + "/groups/" + groupOfB + "/settlements").contentType(MediaType.APPLICATION_JSON)
+                .content(settlement(selfOfB, personOfA, 100, DAY)));
+
+        assertThat(expenseForeign).isEqualTo(expenseUnknown);
+        assertThat(payerForeign).isEqualTo(expenseUnknown);
+        assertThat(paymentForeign).isEqualTo(paymentUnknown).isEqualTo(expenseUnknown);
+    }
+
+    @Test
+    void theOwnersExpenseAndPaymentAreUntouchedByTheOthersAttemptsAndNeverListedForTheOther() throws Exception {
+        for (GroupCall call : groupCallsOfMoney()) {
+            answer(b, call.request().apply(groupOfA));
+        }
+        for (ItemCall call : itemCalls()) {
+            answer(b, call.request().apply(groupOfA, call.name().contains("settlements") ? settlementOfA : expenseOfA));
+        }
+
+        JsonNode expenses = json(mvc.perform(get(API + "/groups/" + groupOfA + "/expenses").with(as(a))).andExpect(status().isOk()));
+        assertThat(expenses.get("items")).hasSize(1);
+        assertThat(expenses.get("items").get(0).get("id").asText()).isEqualTo(expenseOfA.toString());
+        assertThat(expenses.get("items").get(0).get("description").asText()).isEqualTo("Secret dinner");
+        assertThat(expenses.get("items").get(0).get("version").asLong()).isZero();
+        assertThat(json(mvc.perform(get(API + "/groups/" + groupOfA + "/settlements").with(as(a)))).get("items")).hasSize(1);
+
+        assertThat(json(mvc.perform(get(API + "/groups/" + groupOfB + "/expenses").with(as(b)))).get("items")).isEmpty();
+        assertThat(json(mvc.perform(get(API + "/groups/" + groupOfB + "/settlements").with(as(b)))).get("items")).isEmpty();
     }
 }

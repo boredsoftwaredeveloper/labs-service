@@ -1,5 +1,6 @@
 package dev.bored.labs.expenses.service;
 
+import dev.bored.common.exception.InvalidRequestException;
 import dev.bored.common.exception.NotFoundException;
 import dev.bored.labs.common.web.ConflictException;
 
@@ -62,5 +63,82 @@ final class Problems {
 
     static ConflictException memberHasActivity() {
         return new ConflictException("The person still has expenses or payments in this group.");
+    }
+
+    static NotFoundException expenseNotFound() {
+        return new NotFoundException("That expense does not exist.");
+    }
+
+    static NotFoundException settlementNotFound() {
+        return new NotFoundException("That settlement does not exist.");
+    }
+
+    static ConflictException expensesLimit(int limit) {
+        return new ConflictException("The account already holds %d expenses.".formatted(limit));
+    }
+
+    static ConflictException groupExpensesLimit(int limit) {
+        return new ConflictException("The group already holds %d expenses.".formatted(limit));
+    }
+
+    static ConflictException settlementsLimit(int limit) {
+        return new ConflictException("The account already holds %d settlements.".formatted(limit));
+    }
+
+    static InvalidRequestException personNotInGroup() {
+        return new InvalidRequestException("Everyone named must be a member of the group.");
+    }
+
+    static InvalidRequestException duplicateParticipant() {
+        return new InvalidRequestException("Each person can appear only once in the split.");
+    }
+
+    static InvalidRequestException paymentToSelf() {
+        return new InvalidRequestException("A payment needs two different people.");
+    }
+
+    static ConflictException changedWhileReading() {
+        return new ConflictException("The group changed while it was being read. Try again.");
+    }
+
+    static InvalidRequestException duplicateRef() {
+        return new InvalidRequestException("Each ref can be used only once.");
+    }
+
+    static InvalidRequestException memberNotAPerson() {
+        return new InvalidRequestException("Every member of a group must be one of the people.");
+    }
+
+    static InvalidRequestException selfNotAPerson() {
+        return new InvalidRequestException("selfRef must be one of the people.");
+    }
+
+    static InvalidRequestException owedMismatch() {
+        return new InvalidRequestException("The owed amounts must add up to the amount of the expense.");
+    }
+
+    static InvalidRequestException overGuestLimits() {
+        return new InvalidRequestException("That is more than guest mode allows.");
+    }
+
+    static InvalidRequestException notALedgerExport() {
+        return new InvalidRequestException("This is not a LedgerExport document of version 1.");
+    }
+
+    static InvalidRequestException importOverLimits() {
+        return new InvalidRequestException("The document holds more than one account can hold.");
+    }
+
+    static InvalidRequestException importIdTwice() {
+        return new InvalidRequestException("Each person of the document needs an id of their own.");
+    }
+
+    static InvalidRequestException importSelfTwice() {
+        return new InvalidRequestException("Only one person can be marked as the owner.");
+    }
+
+    /** What the account would hold after the import, which is more than it may: {@code what} is people, groups and so on. */
+    static ConflictException importPastLimit(int limit, String what) {
+        return new ConflictException("The import would take the account past %d %s.".formatted(limit, what));
     }
 }

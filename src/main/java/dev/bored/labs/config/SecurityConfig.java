@@ -49,6 +49,8 @@ public class SecurityConfig {
                         .referrerPolicy(r -> r.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
                         .httpStrictTransportSecurity(h -> h.includeSubDomains(true).maxAgeInSeconds(31_536_000)))
                 .authorizeHttpRequests(auth -> auth
+                        // Public: the guest calculators take no session and keep nothing. Must come before the rule below.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/expenses/guest/**").permitAll()
                         // Private features: personal data, so even reads need a valid JWT. Must come before the public GET rule.
                         .requestMatchers("/api/v1/expenses/**").authenticated()
                         // Public: all GET requests under /api (visitors can browse)

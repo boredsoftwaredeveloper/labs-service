@@ -1,5 +1,8 @@
 package dev.bored.labs.expenses.web;
 
+import static dev.bored.labs.support.Bodies.equally;
+import static dev.bored.labs.support.Bodies.expense;
+import static dev.bored.labs.support.Bodies.expenseUpdate;
 import static dev.bored.labs.support.Tokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -9,10 +12,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import dev.bored.labs.support.AbstractIntegrationTest;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -103,6 +108,72 @@ class ConcurrencyIT extends AbstractIntegrationTest {
 
     private long personCount(UUID sub) {
         return jdbc.sql("SELECT count(*) FROM expenses.person WHERE owner_sub = :sub").param("sub", sub)
+                .query(Long.class).single();
+    }
+
+    @Test
+    void creatingAnExpenseWaitsForTheLedgerLockThenGivesUpWithAConflictAndStoresNothing() throws Exception {
+        UUID sub = UUID.randomUUID();
+        UUID self = selfPerson(sub);
+        UUID group = createGroup(sub, "Goa trip", "INR");
+        String body = expense("Dinner", 10_000, self, "EQUAL", "2026-12-22", equally(self));
+
+        try (Connection holder = dataSource.getConnection()) {
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.execute("SELECT 1 FROM expenses.ledger_owner WHERE owner_sub = '" + sub + "' FOR UPDATE");
+            }
+            CompletableFuture<ResultActions> blocked = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return mvc.perform(post(API + "/groups/" + group + "/expenses").with(as(sub))
+                            .contentType(MediaType.APPLICATION_JSON).content(body));
+                } catch (Exception e) {
+                    throw new CompletionException(e);
+                }
+            });
+            TimeUnit.MILLISECONDS.sleep(1_000);
+
+            assertThat(blocked).as("the write waits for the lock instead of running").isNotDone();
+            blocked.get(20, TimeUnit.SECONDS)
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value("Another change is in progress. Try again."));
+            holder.rollback();
+        }
+
+        assertThat(expenseCount(sub)).as("the refused write stored nothing").isZero();
+        addExpense(sub, group, body);
+        assertThat(expenseCount(sub)).isEqualTo(1);
+    }
+
+    @Test
+    void twoEditsOfTheSameVersionAtOnceGiveOneOkAndOneConflict() throws Exception {
+        UUID sub = UUID.randomUUID();
+        UUID self = selfPerson(sub);
+        UUID ben = createPerson(sub, "Ben");
+        UUID group = createGroup(sub, "Goa trip", "INR", ben);
+        UUID dinner = UUID.fromString(addExpense(sub, group,
+                expense("Dinner", 10_000, self, "EQUAL", "2026-12-22", equally(self, ben))).get("id").asText());
+        List<Callable<Integer>> edits = new ArrayList<>();
+        for (String description : List.of("Lunch", "Brunch")) {
+            edits.add(() -> mvc.perform(put(API + "/groups/" + group + "/expenses/" + dinner).with(as(sub))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(expenseUpdate(0, description, 9_000, self, "EQUAL", "2026-12-22", equally(self, ben))))
+                    .andReturn().getResponse().getStatus());
+        }
+
+        List<Integer> statuses = inParallel(edits);
+        Collections.sort(statuses);
+
+        assertThat(statuses).containsExactly(200, 409);
+        JsonNode stored = json(mvc.perform(get(API + "/groups/" + group + "/expenses").with(as(sub)))
+                .andExpect(status().isOk())).get("items");
+        assertThat(stored).hasSize(1);
+        assertThat(stored.get(0).get("version").asLong()).isEqualTo(1);
+        assertThat(stored.get(0).get("description").asText()).isIn("Lunch", "Brunch");
+    }
+
+    private long expenseCount(UUID sub) {
+        return jdbc.sql("SELECT count(*) FROM expenses.expense WHERE owner_sub = :sub").param("sub", sub)
                 .query(Long.class).single();
     }
 }

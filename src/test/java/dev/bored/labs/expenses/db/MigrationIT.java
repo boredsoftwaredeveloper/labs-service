@@ -266,4 +266,99 @@ class MigrationIT extends AbstractIntegrationTest {
         assertThat(nets(b, otherGroup)).containsOnly(Map.entry(bea, 777L));
         assertThat(nets(b, group)).isEmpty();
     }
+
+    /** A group of one account with two members and one expense of 100 that both share. */
+    private record Shared(UUID sub, long group, long expense, long asha, long ben) {
+    }
+
+    private Shared shared() {
+        UUID sub = fx.owner();
+        long asha = fx.person(sub, "Asha");
+        long ben = fx.person(sub, "Ben");
+        long group = fx.group(sub, "Goa trip", "INR");
+        fx.member(sub, group, asha);
+        fx.member(sub, group, ben);
+        return new Shared(sub, group, fx.expense(sub, group, asha, 100), asha, ben);
+    }
+
+    private void setSplit(Shared shared, String column, Object value) {
+        jdbc.sql("UPDATE expenses.expense_split SET " + column + " = :value WHERE expense_id = :expense AND person_id = :person")
+                .param("value", value).param("expense", shared.expense()).param("person", shared.asha()).update();
+    }
+
+    @Test
+    void theSplitValueAndPositionMigrationIsApplied() {
+        assertThat(jdbc.sql("SELECT success FROM flyway_schema_history_labs WHERE version = '20261225.3'")
+                .query(Boolean.class).single()).isTrue();
+    }
+
+    @Test
+    void theIdsOfPeopleGroupsExpensesAndPaymentsComeFromSequencesThatStepByFifty() {
+        assertThat(jdbc.sql("SELECT sequencename || ':' || increment_by FROM pg_sequences WHERE schemaname = 'expenses' ORDER BY 1")
+                .query(String.class).list())
+                .containsExactly("expense_group_id_seq:50", "expense_id_seq:50", "person_id_seq:50", "settlement_id_seq:50");
+
+        UUID sub = fx.owner();
+        long first = fx.person(sub, "Asha");
+        long second = fx.person(sub, "Ben");
+
+        assertThat(second - first).as("a row inserted without an id takes it from the sequence").isEqualTo(50);
+    }
+
+    @Test
+    void aSplitInsertedWithoutThemHasNoValueAndPositionZero() {
+        Shared shared = shared();
+
+        jdbc.sql("""
+                INSERT INTO expenses.expense_split (owner_sub, group_id, expense_id, person_id, owed_minor)
+                VALUES (:sub, :group, :expense, :person, 50)""")
+                .param("sub", shared.sub()).param("group", shared.group()).param("expense", shared.expense())
+                .param("person", shared.asha()).update();
+
+        assertThat(jdbc.sql("SELECT split_value IS NULL FROM expenses.expense_split WHERE expense_id = :expense")
+                .param("expense", shared.expense()).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("SELECT position FROM expenses.expense_split WHERE expense_id = :expense")
+                .param("expense", shared.expense()).query(Integer.class).single()).isZero();
+    }
+
+    /** What a split row holds besides the amount. */
+    private record SplitRow(long person, Long value, int position) {
+    }
+
+    @Test
+    void aSplitKeepsTheValueAndThePositionItWasGiven() {
+        Shared shared = shared();
+
+        fx.split(shared.sub(), shared.group(), shared.expense(), shared.asha(), 30, 3_000L, 2);
+        fx.split(shared.sub(), shared.group(), shared.expense(), shared.ben(), 70, null, 29);
+
+        assertThat(jdbc.sql("SELECT person_id, split_value, position FROM expenses.expense_split WHERE expense_id = :expense ORDER BY person_id")
+                .param("expense", shared.expense())
+                .query((rs, row) -> new SplitRow(rs.getLong("person_id"), rs.getObject("split_value", Long.class), rs.getInt("position")))
+                .list())
+                .containsExactly(new SplitRow(shared.asha(), 3_000L, 2), new SplitRow(shared.ben(), null, 29));
+    }
+
+    @Test
+    void theSplitValueIsNullOrFromZeroToTheLargestAmount() {
+        Shared shared = shared();
+        fx.split(shared.sub(), shared.group(), shared.expense(), shared.asha(), 100);
+
+        assertRejected(() -> setSplit(shared, "split_value", -1), "ck_split_value");
+        assertRejected(() -> setSplit(shared, "split_value", 100_000_000_001L), "ck_split_value");
+        setSplit(shared, "split_value", 0);
+        setSplit(shared, "split_value", 100_000_000_000L);
+        setSplit(shared, "split_value", null);
+    }
+
+    @Test
+    void thePositionIsFromZeroToTwentyNine() {
+        Shared shared = shared();
+        fx.split(shared.sub(), shared.group(), shared.expense(), shared.asha(), 100);
+
+        assertRejected(() -> setSplit(shared, "position", -1), "ck_split_position");
+        assertRejected(() -> setSplit(shared, "position", 30), "ck_split_position");
+        setSplit(shared, "position", 0);
+        setSplit(shared, "position", 29);
+    }
 }

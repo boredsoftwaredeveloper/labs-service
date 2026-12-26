@@ -1,0 +1,77 @@
+{
+  "description": "Golden vectors of the split engine. Every accepted vector lists the owed amount of each participant in the order of the list; every rejected vector must be refused with a 400. The numbers come from an independent reference (Python integers), not from the Java code, and the first four are the worked examples of docs/api/hisab-barabar-v1.openapi.yaml. null in values means no value was sent.",
+  "vectors": [
+    {"name": "contract: EQUAL 10001 by three", "splitType": "EQUAL", "amountMinor": 10001, "values": [null, null, null], "owedMinor": [3334, 3334, 3333]},
+    {"name": "contract: EXACT 12000 as 7000, 3000 and 2000", "splitType": "EXACT", "amountMinor": 12000, "values": [7000, 3000, 2000], "owedMinor": [7000, 3000, 2000]},
+    {"name": "contract: PERCENT 9999 at 3334, 3333 and 3333 basis points", "splitType": "PERCENT", "amountMinor": 9999, "values": [3334, 3333, 3333], "owedMinor": [3333, 3333, 3333]},
+    {"name": "contract: SHARES 10000 as 1, 2 and 4", "splitType": "SHARES", "amountMinor": 10000, "values": [1, 2, 4], "owedMinor": [1429, 2857, 5714]},
+
+    {"name": "EQUAL: one unit among three goes to the first", "splitType": "EQUAL", "amountMinor": 1, "values": [null, null, null], "owedMinor": [1, 0, 0]},
+    {"name": "EQUAL: two units among three go to the first two", "splitType": "EQUAL", "amountMinor": 2, "values": [null, null, null], "owedMinor": [1, 1, 0]},
+    {"name": "EQUAL: 100 by three", "splitType": "EQUAL", "amountMinor": 100, "values": [null, null, null], "owedMinor": [34, 33, 33]},
+    {"name": "EQUAL: 100 by seven", "splitType": "EQUAL", "amountMinor": 100, "values": [null, null, null, null, null, null, null], "owedMinor": [15, 15, 14, 14, 14, 14, 14]},
+    {"name": "EQUAL: a single participant", "splitType": "EQUAL", "amountMinor": 1, "values": [null], "owedMinor": [1]},
+    {
+      "name": "EQUAL: the largest amount by thirty",
+      "splitType": "EQUAL",
+      "amountMinor": 100000000000,
+      "values": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null],
+      "owedMinor": [3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333]
+    },
+
+    {"name": "EXACT: a participant who owes nothing", "splitType": "EXACT", "amountMinor": 100, "values": [100, 0], "owedMinor": [100, 0]},
+    {"name": "EXACT: the largest amount", "splitType": "EXACT", "amountMinor": 100000000000, "values": [100000000000], "owedMinor": [100000000000]},
+
+    {"name": "PERCENT: equal remainders keep the order of the list", "splitType": "PERCENT", "amountMinor": 1, "values": [5000, 5000], "owedMinor": [1, 0]},
+    {"name": "PERCENT: 100 at 3334, 3333 and 3333", "splitType": "PERCENT", "amountMinor": 100, "values": [3334, 3333, 3333], "owedMinor": [34, 33, 33]},
+    {"name": "PERCENT: two equal largest remainders beat the last participant", "splitType": "PERCENT", "amountMinor": 9999, "values": [3333, 3333, 3334], "owedMinor": [3333, 3333, 3333]},
+    {"name": "PERCENT: everything to one participant", "splitType": "PERCENT", "amountMinor": 100, "values": [10000, 0], "owedMinor": [100, 0]},
+    {"name": "PERCENT: 7 at 20%, 30% and 50%", "splitType": "PERCENT", "amountMinor": 7, "values": [2000, 3000, 5000], "owedMinor": [1, 2, 4]},
+    {"name": "PERCENT: the largest amount less one", "splitType": "PERCENT", "amountMinor": 99999999999, "values": [3333, 3333, 3334], "owedMinor": [33330000000, 33330000000, 33339999999]},
+
+    {"name": "SHARES: 100 as 1, 1 and 1", "splitType": "SHARES", "amountMinor": 100, "values": [1, 1, 1], "owedMinor": [34, 33, 33]},
+    {"name": "SHARES: a participant with zero shares owes nothing", "splitType": "SHARES", "amountMinor": 10, "values": [0, 0, 5], "owedMinor": [0, 0, 10]},
+    {"name": "SHARES: a participant with zero shares never gets a leftover unit", "splitType": "SHARES", "amountMinor": 101, "values": [0, 1, 1], "owedMinor": [0, 51, 50]},
+    {"name": "SHARES: the larger remainder wins before the order of the list", "splitType": "SHARES", "amountMinor": 1, "values": [1, 2], "owedMinor": [0, 1]},
+    {"name": "SHARES: equal remainders keep the order of the list", "splitType": "SHARES", "amountMinor": 1, "values": [1, 1], "owedMinor": [1, 0]},
+    {"name": "SHARES: 1000 as 3, 5, 7 and 11", "splitType": "SHARES", "amountMinor": 1000, "values": [3, 5, 7, 11], "owedMinor": [116, 192, 269, 423]},
+    {"name": "SHARES: 5 as 1, 2 and 3", "splitType": "SHARES", "amountMinor": 5, "values": [1, 2, 3], "owedMinor": [1, 2, 2]},
+    {"name": "SHARES: nothing left over", "splitType": "SHARES", "amountMinor": 10, "values": [3, 3, 3, 1], "owedMinor": [3, 3, 3, 1]},
+    {"name": "SHARES: 7 as eight equal shares", "splitType": "SHARES", "amountMinor": 7, "values": [1, 1, 1, 1, 1, 1, 1, 1], "owedMinor": [1, 1, 1, 1, 1, 1, 1, 0]},
+    {"name": "SHARES: the largest amount at the lopsided limits", "splitType": "SHARES", "amountMinor": 100000000000, "values": [1000000, 999999, 1], "owedMinor": [50000000000, 49999950000, 50000]},
+    {
+      "name": "SHARES: the largest amount and the largest share by thirty",
+      "splitType": "SHARES",
+      "amountMinor": 100000000000,
+      "values": [1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000],
+      "owedMinor": [3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333334, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333, 3333333333]
+    },
+    {
+      "name": "SHARES: twenty-nine large shares and one small one",
+      "splitType": "SHARES",
+      "amountMinor": 99999999999,
+      "values": [1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1],
+      "owedMinor": [3448275744, 3448275744, 3448275744, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3448275743, 3449]
+    },
+
+    {"name": "rejected: nobody to split with", "splitType": "EQUAL", "amountMinor": 100, "values": [], "rejected": true},
+    {"name": "rejected: EQUAL with a value", "splitType": "EQUAL", "amountMinor": 100, "values": [1, null], "rejected": true},
+    {"name": "rejected: EQUAL with zeros", "splitType": "EQUAL", "amountMinor": 100, "values": [0, 0], "rejected": true},
+    {"name": "rejected: EXACT adding up to less", "splitType": "EXACT", "amountMinor": 100, "values": [60, 30], "rejected": true},
+    {"name": "rejected: EXACT adding up to more", "splitType": "EXACT", "amountMinor": 100, "values": [60, 50], "rejected": true},
+    {"name": "rejected: EXACT with a negative value that still adds up", "splitType": "EXACT", "amountMinor": 100, "values": [-1, 101], "rejected": true},
+    {"name": "rejected: EXACT with a missing value", "splitType": "EXACT", "amountMinor": 100, "values": [100, null], "rejected": true},
+    {"name": "rejected: EXACT above the largest amount", "splitType": "EXACT", "amountMinor": 100, "values": [100000000001, 0], "rejected": true},
+    {"name": "rejected: PERCENT adding up to 9999", "splitType": "PERCENT", "amountMinor": 100, "values": [5000, 4999], "rejected": true},
+    {"name": "rejected: PERCENT adding up to 10001", "splitType": "PERCENT", "amountMinor": 100, "values": [5000, 5001], "rejected": true},
+    {"name": "rejected: PERCENT above 10000 that still adds up", "splitType": "PERCENT", "amountMinor": 100, "values": [10001, -1], "rejected": true},
+    {"name": "rejected: PERCENT with a missing value", "splitType": "PERCENT", "amountMinor": 100, "values": [10000, null], "rejected": true},
+    {"name": "rejected: SHARES all zero", "splitType": "SHARES", "amountMinor": 100, "values": [0, 0], "rejected": true},
+    {"name": "rejected: SHARES above one million", "splitType": "SHARES", "amountMinor": 100, "values": [1000001, 1], "rejected": true},
+    {"name": "rejected: SHARES negative", "splitType": "SHARES", "amountMinor": 100, "values": [-1, 1], "rejected": true},
+    {"name": "rejected: SHARES with a missing value", "splitType": "SHARES", "amountMinor": 100, "values": [null, 1], "rejected": true},
+    {"name": "rejected: an amount of zero", "splitType": "EQUAL", "amountMinor": 0, "values": [null, null], "rejected": true},
+    {"name": "rejected: a negative amount", "splitType": "EQUAL", "amountMinor": -1, "values": [null, null], "rejected": true},
+    {"name": "rejected: an amount above the largest", "splitType": "EQUAL", "amountMinor": 100000000001, "values": [null, null], "rejected": true}
+  ]
+}

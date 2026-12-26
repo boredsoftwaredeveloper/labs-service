@@ -1,5 +1,8 @@
 package dev.bored.labs.expenses.web;
 
+import static dev.bored.labs.support.Bodies.equally;
+import static dev.bored.labs.support.Bodies.expense;
+import static dev.bored.labs.support.Bodies.settlement;
 import static dev.bored.labs.support.Tokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -141,5 +144,94 @@ class LimitsIT extends AbstractIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.memberCount").value(30));
         assertThat(count("group_member", sub)).isEqualTo(30);
+    }
+
+    /** Fills a group with expenses by SQL: the limits count rows, and an API call for each would take minutes. */
+    private void insertExpenses(UUID sub, long group, int count) {
+        jdbc.sql("""
+                INSERT INTO expenses.expense (owner_sub, group_id, description, amount_minor, paid_by, split_type, expense_date)
+                SELECT :sub, :group, 'Expense ' || n, 100, :payer, 'EQUAL', CURRENT_DATE FROM generate_series(1, :count) n""")
+                .param("sub", sub).param("group", group).param("payer", fx.selfOf(sub)).param("count", count).update();
+    }
+
+    private long groupWithExpenses(UUID sub, String name, int expenses) {
+        long group = fx.group(sub, name, "INR");
+        fx.member(sub, group, fx.selfOf(sub));
+        insertExpenses(sub, group, expenses);
+        return group;
+    }
+
+    private List<Integer> fourRacing(Callable<Integer> request) throws Exception {
+        List<Integer> statuses = inParallel(List.of(request, request, request, request));
+        Collections.sort(statuses);
+        return statuses;
+    }
+
+    private Callable<Integer> addingAnExpense(UUID sub, UUID group, UUID payer) {
+        return () -> mvc.perform(post(API + "/groups/" + group + "/expenses").with(as(sub))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(expense("One more", 100, payer, "EQUAL", "2026-12-22", equally(payer))))
+                .andReturn().getResponse().getStatus();
+    }
+
+    @Test
+    void anAccountOneBelowTheExpenseLimitGetsExactlyOneMoreWhenFourRequestsRace() throws Exception {
+        UUID sub = UUID.randomUUID();
+        UUID self = selfPerson(sub);
+        for (int i = 0; i < 4; i++) {
+            groupWithExpenses(sub, "Full " + i, 1_000);
+        }
+        groupWithExpenses(sub, "Almost full", 999);
+        UUID race = createGroup(sub, "Race", "INR");
+
+        List<Integer> statuses = fourRacing(addingAnExpense(sub, race, self));
+
+        assertThat(statuses).containsExactly(201, 409, 409, 409);
+        assertThat(count("expense", sub)).isEqualTo(5_000);
+        mvc.perform(post(API + "/groups/" + race + "/expenses").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                        .content(expense("One more", 100, self, "EQUAL", "2026-12-22", equally(self))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value("The account already holds 5000 expenses."));
+    }
+
+    @Test
+    void aGroupOneBelowTheExpenseLimitGetsExactlyOneMoreWhenFourRequestsRace() throws Exception {
+        UUID sub = UUID.randomUUID();
+        UUID self = selfPerson(sub);
+        UUID group = createGroup(sub, "Almost full", "INR");
+        insertExpenses(sub, fx.internalId("expense_group", group), 999);
+
+        List<Integer> statuses = fourRacing(addingAnExpense(sub, group, self));
+
+        assertThat(statuses).containsExactly(201, 409, 409, 409);
+        assertThat(count("expense", sub)).isEqualTo(1_000);
+        mvc.perform(post(API + "/groups/" + group + "/expenses").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                        .content(expense("One more", 100, self, "EQUAL", "2026-12-22", equally(self))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value("The group already holds 1000 expenses."));
+    }
+
+    @Test
+    void anAccountOneBelowThePaymentLimitGetsExactlyOneMoreWhenFourRequestsRace() throws Exception {
+        UUID sub = UUID.randomUUID();
+        UUID self = selfPerson(sub);
+        UUID ben = createPerson(sub, "Ben");
+        UUID group = createGroup(sub, "Goa trip", "INR", ben);
+        jdbc.sql("""
+                INSERT INTO expenses.settlement (owner_sub, group_id, from_person, to_person, amount_minor, settled_on)
+                SELECT :sub, :group, :from, :to, 100, CURRENT_DATE FROM generate_series(1, 1999)""")
+                .param("sub", sub).param("group", fx.internalId("expense_group", group))
+                .param("from", fx.internalId("person", ben)).param("to", fx.selfOf(sub)).update();
+
+        List<Integer> statuses = fourRacing(() -> mvc.perform(post(API + "/groups/" + group + "/settlements").with(as(sub))
+                        .contentType(MediaType.APPLICATION_JSON).content(settlement(ben, self, 100, "2026-12-25")))
+                .andReturn().getResponse().getStatus());
+
+        assertThat(statuses).containsExactly(201, 409, 409, 409);
+        assertThat(count("settlement", sub)).isEqualTo(2_000);
+        mvc.perform(post(API + "/groups/" + group + "/settlements").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                        .content(settlement(ben, self, 100, "2026-12-25")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value("The account already holds 2000 settlements."));
     }
 }

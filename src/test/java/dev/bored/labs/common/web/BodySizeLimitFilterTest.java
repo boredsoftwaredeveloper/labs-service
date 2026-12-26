@@ -20,11 +20,17 @@ import org.springframework.mock.web.MockHttpServletResponse;
 class BodySizeLimitFilterTest {
 
     private static final int LIMIT = 16;
+    private static final int IMPORT_LIMIT = 48;
+    private static final int GUEST_LIMIT = 64;
     private static final String PATH = "/api/v1/expenses/people";
+    private static final String IMPORT_PATH = "/api/v1/expenses/import";
+    private static final String GUEST_PATH = "/api/v1/expenses/guest/compute";
 
     private final ObjectMapper mapper = new ObjectMapper();
-    private final BodySizeLimitFilter filter =
-            new BodySizeLimitFilter(new Limits(200, 50, 30, LIMIT), new JsonErrors(mapper));
+    private final BodySizeLimitFilter filter = new BodySizeLimitFilter(
+            new Limits(200, 50, 30, 5_000, 1_000, 2_000, LIMIT, IMPORT_LIMIT,
+                    new Limits.Guest(GUEST_LIMIT, 15, 5, 15, 150, 75)),
+            new JsonErrors(mapper));
 
     private static byte[] bytes(int length) {
         return "x".repeat(length).getBytes(StandardCharsets.UTF_8);
@@ -206,6 +212,42 @@ class BodySizeLimitFilterTest {
 
             assertThat(response.getStatus()).as(request.getRequestURI()).isEqualTo(200);
             assertThat(chain.getRequest()).as(request.getRequestURI()).isSameAs(request);
+        }
+    }
+
+    @Test
+    void anImportGetsItsOwnLimitAndOnlyTheImportRouteDoes() throws Exception {
+        MockFilterChain atTheImportLimit = new MockFilterChain();
+        run(request("POST", IMPORT_PATH, bytes(IMPORT_LIMIT)), atTheImportLimit);
+        MockFilterChain overTheImportLimit = new MockFilterChain();
+        MockHttpServletResponse refused = run(request("POST", IMPORT_PATH, bytes(IMPORT_LIMIT + 1)), overTheImportLimit);
+
+        assertThat(atTheImportLimit.getRequest()).isNotNull();
+        assertThat(refused.getStatus()).isEqualTo(413);
+        assertThat(overTheImportLimit.getRequest()).isNull();
+        for (String path : new String[] {"/api/v1/expenses/import/more", "/api/v1/expenses/imports", PATH}) {
+            MockFilterChain chain = new MockFilterChain();
+
+            assertThat(run(request("POST", path, bytes(LIMIT + 1)), chain).getStatus()).as(path).isEqualTo(413);
+            assertThat(chain.getRequest()).as(path).isNull();
+        }
+    }
+
+    @Test
+    void theGuestCalculatorsGetTheirOwnLimitAndNoOtherRouteBorrowsIt() throws Exception {
+        MockFilterChain atTheGuestLimit = new MockFilterChain();
+        run(request("POST", GUEST_PATH, bytes(GUEST_LIMIT)), atTheGuestLimit);
+        MockFilterChain overTheGuestLimit = new MockFilterChain();
+        MockHttpServletResponse refused = run(request("POST", GUEST_PATH, bytes(GUEST_LIMIT + 1)), overTheGuestLimit);
+
+        assertThat(atTheGuestLimit.getRequest()).isNotNull();
+        assertThat(refused.getStatus()).isEqualTo(413);
+        assertThat(overTheGuestLimit.getRequest()).isNull();
+        for (String path : new String[] {PATH, "/api/v1/expenses/guests", "/api/v1/expenses/groups/guest/split"}) {
+            MockFilterChain chain = new MockFilterChain();
+
+            assertThat(run(request("POST", path, bytes(LIMIT + 1)), chain).getStatus()).as(path).isEqualTo(413);
+            assertThat(chain.getRequest()).as(path).isNull();
         }
     }
 

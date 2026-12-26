@@ -61,19 +61,24 @@ emails only present results. The wire contract is the OpenAPI file above, bindin
 - PUT only, no PATCH: the gateway authorizes GET, POST, PUT and DELETE, and the CORS defaults have no PATCH. Groups and
   expenses carry a `version`, and a stale one is 409.
 - Rounding is largest remainder: leftover minor units go to the largest fractional remainders, ties to the earlier
-  participant in list order.
+  participant in list order. The participants keep the order they were sent in, in the answer and in an export. Money is
+  `long` arithmetic only, so the largest product (an amount of 1e11 times a weight of 1e6) stays inside 63 bits.
 - A new group always includes the owner's own person, so it is never empty. Other people from the owner's address book can
   be listed at creation (`memberIds`) or added later.
-- Lists are keyset-paged, and every list and count is capped. Balances are SQL aggregates over integers; only debt
-  simplification runs in Java, on per-person nets.
+- Lists are keyset-paged, and every list and count is capped. Items of one day are ordered by the time they were made, then
+  by id: ids come from sequences that hand out 50 at a time, so they only ascend inside one instance. Balances are
+  aggregates over integers (the `member_net` view, read through JPA); only debt simplification runs in Java, on per-person
+  nets. The service reads and writes through JPA only: a test fails the build when the main code mentions JDBC or native
+  SQL, or when a repository method does not take the owner.
 
 ### 3. Guests keep their data in the browser; the server only calculates
 
 A guest gets every feature that needs no identity. The browser stores the guest's ledger and calls two anonymous,
 stateless endpoints for every number: `POST /guest/split` (owed amounts of one expense) and `POST /guest/compute` (balances,
 simplified debts and totals of a whole ledger). There is no Redis, no session and no stored guest data. The calls carry
-opaque client-chosen refs and amounts, never names, emails or descriptions, and bodies are never logged. Each call is capped
-(32 KB body; 15 people, 5 groups, 15 members per group, 150 expenses and 75 settlements per ledger). The gateway adds a
+opaque client-chosen refs and amounts, never names, emails or descriptions, and bodies are never logged. Each call is capped:
+128 KB body (a ledger at the other caps, with UUID refs and four people to an expense, measures about 62 KB), 15 people,
+5 groups, 15 members per group, 150 expenses and 75 settlements per ledger. The gateway adds a
 per-IP rate limit and keeps the CSRF token and Origin checks. After signing in, "Keep my guest data" posts the ledger to
 `POST /import`, which revalidates it fully, with fresh ids and caps, keeps the optional contact emails the guest typed (E1)
 and has its own 128 KB body limit. Guests cannot send email or create share links.
@@ -157,11 +162,11 @@ Bad:
 | Privilege escalation through group routes | One `AccessPolicy` chokepoint, an access object required by every group-scoped method, an architecture test, a per-role test matrix |
 | Editor tampering or flooding | Editors change only their own entries; every write is attributed; `version` checks; a per-user write limit and a per-group cap; the owner can revoke |
 | Revocation race (an editor writes while access ends) | Write transactions take `SELECT ... FOR SHARE` on the share row, so a revoke waits for the write and every later request is refused |
-| Forged identity when accepting a link | Strict `email_verified == true` and the email taken from the current token; `JwtIdentity` fails closed on a missing claim |
+| Forged identity when accepting a link | Strict `email_verified == true` and the email taken from the current token; `Caller` (the identity of the verified token, `sub` today) fails closed on a missing or malformed claim |
 | Report link leak | 256-bit token, SHA-256 at rest, URL fragment, expiry, revoke, snapshot only, `no-store`, `noindex`, `no-referrer` |
 | Email used as a spam or phishing relay | Signed-in senders only, fixed template, no free text, sender identity shown, caps of 10, 3 and 100 a day, opt-out, kill switch |
 | Free-tier exhaustion (Brevo, Upstash, database) | Mail cap leaves 200 of 300 a day for auth mail; guests are stateless and add no Redis use; pool sizing is bounded |
-| Database or CPU abuse | Counts and sizes capped (16 KB body, 128 KB on `POST /import`, 32 KB on guest calls), bounded algorithms, paged lists, per-IP limits on anonymous paths |
+| Database or CPU abuse | Counts and sizes capped (16 KB body, 128 KB on `POST /import` and on guest calls), bounded algorithms, paged lists, per-IP limits on anonymous paths |
 | CSRF | The gateway's CSRF token and Origin check on every unsafe method, guest POSTs included; PUT, never PATCH |
 | XSS (report page, emails) | Angular escaping, no `innerHTML`, plain-text mail |
 | Import tampering | Full revalidation with the normal rules, fresh ids, account limits |
@@ -212,10 +217,8 @@ verified email, taken server-side from the token; that is an email, not an API r
 
 ## Open items
 
-- Guest size: 32 KB can be reached before the 150-expense cap when splits are wide or refs are long. Check it with a
-  worst-case fixture in P4-B and raise the limit if needed.
-- Bounds the owner has not set: the accepted date window, and the maximum of 1,000,000 shares per participant
-  (`x-limits.split`).
+- Bounds the owner has not confirmed: the accepted date window (2000-01-01 to 2100-12-31, chosen in P4-B), and the maximum
+  of 1,000,000 shares per participant (`x-limits.split`).
 - Gateway cost: 4 to 6 Redis commands per authenticated call is an estimate. Measure it in P5, keep to at most 6
   authenticated calls per popup open, poll nothing, and confirm the production CORS overrides allow PUT and DELETE.
 - Re-check after the new migration that the database's data API does not expose the `expenses` schema.

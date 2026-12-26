@@ -83,7 +83,7 @@ jacocoTestReport {
                             '**/*Application.class',
                             '**/config/**',
                             '**/dto/**',
-                            '**/web/Dtos*'
+                            '**/web/*Dtos*'
                     ])
                 })
         )
@@ -99,7 +99,7 @@ jacocoTestCoverageVerification {
                     'dev.bored.labs.LabsServiceApplication',
                     'dev.bored.labs.config.*',
                     'dev.bored.labs.dto.*',
-                    'dev.bored.labs.expenses.web.Dtos*'
+                    'dev.bored.labs.expenses.web.*Dtos*'
             ]
 
             limit {

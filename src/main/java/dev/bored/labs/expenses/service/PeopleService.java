@@ -4,12 +4,9 @@ import dev.bored.labs.expenses.domain.Person;
 import dev.bored.labs.expenses.limits.Limits;
 import dev.bored.labs.expenses.logic.Cursor;
 import dev.bored.labs.expenses.logic.EmailMask;
-import dev.bored.labs.expenses.query.BalanceQueries;
-import dev.bored.labs.expenses.query.BalanceQueries.BalanceRow;
-import dev.bored.labs.expenses.query.PeopleQueries;
-import dev.bored.labs.expenses.query.PeopleQueries.PersonRow;
 import dev.bored.labs.expenses.repo.GroupMemberRepository;
 import dev.bored.labs.expenses.repo.PersonRepository;
+import dev.bored.labs.expenses.repo.PersonRepository.BalanceRow;
 import dev.bored.labs.expenses.web.Dtos.CurrencyNet;
 import dev.bored.labs.expenses.web.Dtos.PeopleBalancesDto;
 import dev.bored.labs.expenses.web.Dtos.PersonBalance;
@@ -23,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 
 /**
@@ -34,8 +32,6 @@ import org.springframework.stereotype.Service;
 public class PeopleService {
 
     private final LedgerOwners ledger;
-    private final PeopleQueries queries;
-    private final BalanceQueries balances;
     private final PersonRepository people;
     private final GroupMemberRepository members;
     private final Limits limits;
@@ -44,16 +40,17 @@ public class PeopleService {
     public PersonPage list(UUID sub, String before, Integer limit) {
         long beforeId = Cursor.decode(before);
         int size = Cursor.pageSize(limit);
-        List<PersonRow> rows = before == null
-                ? ledger.read(sub, () -> Optional.of(queries.page(sub, beforeId, size + 1)).filter(found -> !found.isEmpty()))
-                : queries.page(sub, beforeId, size + 1);
-        Cursor.Page<PersonDto> page = Cursor.page(rows, size, PersonRow::id, PeopleService::dto);
+        List<Person> rows = before == null
+                ? ledger.read(sub, () -> Optional.of(people.findByOwnerSubAndIdLessThanOrderByIdDesc(sub, beforeId, Limit.of(size + 1)))
+                        .filter(found -> !found.isEmpty()))
+                : people.findByOwnerSubAndIdLessThanOrderByIdDesc(sub, beforeId, Limit.of(size + 1));
+        Cursor.Page<PersonDto> page = Cursor.page(rows, size, Person::getId, PeopleService::dto);
         return new PersonPage(page.items(), page.nextBefore());
     }
 
     /** Every person's net balance per currency, summed over the groups the person is in; none when in no group. */
     public PeopleBalancesDto balances(UUID sub) {
-        List<BalanceRow> rows = ledger.read(sub, () -> Optional.of(balances.people(sub)).filter(found -> !found.isEmpty()));
+        List<BalanceRow> rows = ledger.read(sub, () -> Optional.of(people.findBalances(sub)).filter(found -> !found.isEmpty()));
         Map<UUID, List<CurrencyNet>> byPerson = new LinkedHashMap<>();
         for (BalanceRow row : rows) {
             List<CurrencyNet> nets = byPerson.computeIfAbsent(row.personId(), id -> new ArrayList<>());
@@ -100,10 +97,6 @@ public class PeopleService {
             }
             people.delete(person);
         });
-    }
-
-    private static PersonDto dto(PersonRow row) {
-        return new PersonDto(row.publicId(), row.name(), EmailMask.mask(row.email()), row.self());
     }
 
     private static PersonDto dto(Person person) {
