@@ -15,8 +15,10 @@ import java.util.function.ToLongFunction;
  * people and the groups are ordered by the internal id (cursor {@code v1}); the expenses and the payments of a group by
  * date, then by the time they were created, then by id (cursor {@code v2}). The ids of a sequence are only ascending
  * inside one instance, so the time of creation, not the id, says which of two items of the same date is newer. The
- * cursor only moves the position inside the caller's own rows; every query still filters by owner, so a forged cursor
- * reaches nothing else. A cursor of another kind is refused like any other text that is not ours.
+ * activity of all groups mixes expenses and payments: the same order, and a payment before an expense when both were
+ * created at the same moment (cursor {@code v3}). The cursor only moves the position inside the caller's own rows;
+ * every query still filters by owner, so a forged cursor reaches nothing else. A cursor of another kind is refused like
+ * any other text that is not ours.
  */
 public final class Cursor {
 
@@ -29,9 +31,13 @@ public final class Cursor {
     /** The position before the newest item of a list ordered by date: the first page. */
     public static final Dated FIRST_DATED_PAGE = new Dated(Dates.LATEST.toEpochDay() + 1, 1, Long.MAX_VALUE);
 
+    /** The position before the newest item of the activity: the first page. */
+    public static final Feed FIRST_FEED_PAGE = new Feed(FIRST_DATED_PAGE, Feed.PAYMENT);
+
     private static final int MAX_LENGTH = 200;
     private static final String VERSION = "v1:";
     private static final String DATED = "v2:";
+    private static final String FEED = "v3:";
     private static final String INVALID = "That page cursor isn't valid.";
 
     /** The latest time of creation a cursor may name: far beyond any real one, and well inside what the database holds. */
@@ -67,6 +73,30 @@ public final class Cursor {
         }
     }
 
+    /**
+     * The position of an item in the activity, newest first. Of two items created at the same moment the payment is
+     * newer than the expense.
+     *
+     * @param at   the date, time of creation and id of the item
+     * @param kind {@link #EXPENSE} or {@link #PAYMENT}: the ids of the two kinds are not comparable
+     */
+    public record Feed(Dated at, int kind) {
+
+        public static final int EXPENSE = 0;
+        public static final int PAYMENT = 1;
+
+        /**
+         * The id below which an item of this kind, created at the very moment of this position, still comes before it:
+         * the lower ids of its own kind, all of an older kind and none of a newer one.
+         */
+        public long idBound(int itemKind) {
+            if (itemKind == kind) {
+                return at.id();
+            }
+            return itemKind < kind ? Long.MAX_VALUE : 0;
+        }
+    }
+
     /** The page size asked for, capped into 1 to 200; 50 when the caller did not say. Never rejected. */
     public static int pageSize(Integer requested) {
         if (requested == null) {
@@ -84,6 +114,12 @@ public final class Cursor {
     public static String encode(LocalDate day, Instant created, long id) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(
                 (DATED + day.toEpochDay() + ":" + micros(created) + ":" + id).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The cursor that names the item of the activity with this date, time of creation, kind and id. */
+    public static String encode(LocalDate day, Instant created, int kind, long id) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(
+                (FEED + day.toEpochDay() + ":" + micros(created) + ":" + kind + ":" + id).getBytes(StandardCharsets.UTF_8));
     }
 
     /** The time as whole microseconds, which is what the database keeps. */
@@ -117,12 +153,36 @@ public final class Cursor {
             return FIRST_DATED_PAGE;
         }
         String[] parts = parts(cursor, DATED, 3);
-        long epochDay = number(parts[0]);
-        long createdMicros = number(parts[1]);
+        return dated(parts[0], parts[1], parts[2]);
+    }
+
+    /**
+     * The date, time of creation, kind and id a cursor of the activity names.
+     *
+     * @param cursor the {@code before} parameter, or null for the first page
+     * @return the position to page before, or {@link #FIRST_FEED_PAGE}
+     * @throws InvalidRequestException when the cursor cannot be decoded, or names a date or time outside the accepted window
+     */
+    public static Feed decodeFeed(String cursor) {
+        if (cursor == null) {
+            return FIRST_FEED_PAGE;
+        }
+        String[] parts = parts(cursor, FEED, 4);
+        int kind = switch (parts[2]) {
+            case "0" -> Feed.EXPENSE;
+            case "1" -> Feed.PAYMENT;
+            default -> throw new InvalidRequestException(INVALID);
+        };
+        return new Feed(dated(parts[0], parts[1], parts[3]), kind);
+    }
+
+    private static Dated dated(String day, String created, String id) {
+        long epochDay = number(day);
+        long createdMicros = number(created);
         if (epochDay < Dates.EARLIEST.toEpochDay() || epochDay > Dates.LATEST.toEpochDay() || createdMicros > MAX_MICROS) {
             throw new InvalidRequestException(INVALID);
         }
-        return new Dated(epochDay, createdMicros, number(parts[2]));
+        return new Dated(epochDay, createdMicros, number(id));
     }
 
     /** The colon-separated parts of a cursor of this kind: base64url, short, and with the kind in front. */

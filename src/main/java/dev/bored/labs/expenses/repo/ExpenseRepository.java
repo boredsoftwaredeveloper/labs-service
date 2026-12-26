@@ -49,6 +49,42 @@ public interface ExpenseRepository extends Repository<Expense, Long> {
     List<ExpenseRow> findPage(@Param("ownerSub") UUID ownerSub, @Param("groupId") Long groupId, @Param("day") LocalDate day,
                               @Param("created") Instant created, @Param("id") long id, Limit limit);
 
+    /**
+     * An expense as the activity feed shows it.
+     *
+     * @param id         the internal id, used only to page
+     * @param groupId    the public id of the group
+     * @param payerId    the public id of the person who paid
+     * @param ownerPaid  true when the owner's own person paid
+     * @param ownerShare what the owner's own person owes of it, or null when the owner takes no part
+     */
+    record FeedExpense(long id, UUID publicId, UUID groupId, String groupName, String currency, String description,
+                       long amountMinor, UUID payerId, String payerName, LocalDate date, Instant createdAt,
+                       boolean ownerPaid, Long ownerShare) {
+    }
+
+    /**
+     * Up to {@code limit} expenses of all the owner's groups that come before a position, newest first. The position is
+     * a date, a time of creation and an id: an expense of the same date and time comes before it only when its id is
+     * below {@code id}.
+     */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.ExpenseRepository$FeedExpense(e.id, e.publicId, g.publicId, g.name,
+                g.currency, e.description, e.amountMinor, p.publicId, p.name, e.expenseDate, e.createdAt, p.self,
+                mine.owedMinor)
+            from Expense e
+            join ExpenseGroup g on g.ownerSub = e.ownerSub and g.id = e.groupId
+            join Person p on p.ownerSub = e.ownerSub and p.id = e.paidBy
+            left join Person me on me.ownerSub = e.ownerSub and me.self = true
+            left join ExpenseSplit mine on mine.ownerSub = e.ownerSub and mine.expenseId = e.id and mine.personId = me.id
+            where e.ownerSub = :ownerSub
+              and (e.expenseDate < :day
+                   or (e.expenseDate = :day and e.createdAt < :created)
+                   or (e.expenseDate = :day and e.createdAt = :created and e.id < :id))
+            order by e.expenseDate desc, e.createdAt desc, e.id desc""")
+    List<FeedExpense> findFeed(@Param("ownerSub") UUID ownerSub, @Param("day") LocalDate day,
+                               @Param("created") Instant created, @Param("id") long id, Limit limit);
+
     boolean existsByOwnerSubAndGroupId(UUID ownerSub, Long groupId);
 
     boolean existsByOwnerSubAndGroupIdAndPaidBy(UUID ownerSub, Long groupId, long paidBy);

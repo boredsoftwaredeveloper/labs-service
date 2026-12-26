@@ -96,4 +96,8 @@ final class Problems {
     static InvalidRequestException paymentToSelf() {
         return new InvalidRequestException("A payment needs two different people.");
     }
+
+    static ConflictException changedWhileReading() {
+        return new ConflictException("The group changed while it was being read. Try again.");
+    }
 }

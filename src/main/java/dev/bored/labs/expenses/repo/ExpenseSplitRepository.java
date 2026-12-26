@@ -2,6 +2,7 @@ package dev.bored.labs.expenses.repo;
 
 import dev.bored.labs.expenses.domain.ExpenseSplit;
 import dev.bored.labs.expenses.domain.ExpenseSplitId;
+import dev.bored.labs.expenses.logic.PairwiseDebts.Edge;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
@@ -30,6 +31,14 @@ public interface ExpenseSplitRepository extends Repository<ExpenseSplit, Expense
             where s.ownerSub = :ownerSub and s.expenseId in :expenseIds
             order by s.expenseId, s.position""")
     List<SplitRow> findRows(@Param("ownerSub") UUID ownerSub, @Param("expenseIds") Collection<Long> expenseIds);
+
+    /** What each member of the group owes each other member through the expenses the other paid, grouped by pair. */
+    @Query("""
+            select new dev.bored.labs.expenses.logic.PairwiseDebts$Edge(s.personId, e.paidBy, sum(s.owedMinor))
+            from ExpenseSplit s join Expense e on e.ownerSub = s.ownerSub and e.id = s.expenseId
+            where s.ownerSub = :ownerSub and e.groupId = :groupId and s.personId <> e.paidBy
+            group by s.personId, e.paidBy""")
+    List<Edge> findDebtEdges(@Param("ownerSub") UUID ownerSub, @Param("groupId") Long groupId);
 
     boolean existsByOwnerSubAndGroupIdAndPersonId(UUID ownerSub, Long groupId, Long personId);
 

@@ -111,9 +111,14 @@ class CursorTest {
     @Test
     void aCursorIsOnlyReadAsTheKindItWasMadeAs() {
         Instant created = Instant.parse("2026-12-25T10:15:30Z");
+        LocalDate day = LocalDate.of(2026, 12, 22);
 
         assertThatThrownBy(() -> Cursor.decodeDated(Cursor.encode(5))).isInstanceOf(InvalidRequestException.class);
-        assertThatThrownBy(() -> Cursor.decode(Cursor.encode(LocalDate.of(2026, 12, 22), created, 5)))
+        assertThatThrownBy(() -> Cursor.decode(Cursor.encode(day, created, 5))).isInstanceOf(InvalidRequestException.class);
+        assertThatThrownBy(() -> Cursor.decodeFeed(Cursor.encode(day, created, 5))).isInstanceOf(InvalidRequestException.class);
+        assertThatThrownBy(() -> Cursor.decodeDated(Cursor.encode(day, created, Cursor.Feed.PAYMENT, 5)))
+                .isInstanceOf(InvalidRequestException.class);
+        assertThatThrownBy(() -> Cursor.decode(Cursor.encode(day, created, Cursor.Feed.EXPENSE, 5)))
                 .isInstanceOf(InvalidRequestException.class);
     }
 
@@ -138,6 +143,64 @@ class CursorTest {
         }
         assertThat(Cursor.decodeDated(encoded("v2:" + Dates.EARLIEST.toEpochDay() + ":1:1")).day()).isEqualTo(Dates.EARLIEST);
         assertThat(Cursor.decodeDated(encoded("v2:" + Dates.LATEST.toEpochDay() + ":" + year2200 + ":1")).day())
+                .isEqualTo(Dates.LATEST);
+    }
+
+    @Test
+    void anActivityCursorNamesTheDateTheTimeOfCreationTheKindAndTheId() {
+        Instant created = Instant.parse("2026-12-25T10:15:30.123456Z");
+
+        String cursor = Cursor.encode(LocalDate.of(2026, 12, 22), created, Cursor.Feed.PAYMENT, 42);
+        Cursor.Feed position = Cursor.decodeFeed(cursor);
+
+        assertThat(position.at().day()).isEqualTo(LocalDate.of(2026, 12, 22));
+        assertThat(position.at().created()).isEqualTo(created);
+        assertThat(position.at().id()).isEqualTo(42);
+        assertThat(position.kind()).isEqualTo(Cursor.Feed.PAYMENT);
+        assertThat(cursor).matches("[A-Za-z0-9_-]+");
+        assertThat(Cursor.decodeFeed(Cursor.encode(LocalDate.of(2026, 12, 22), created, Cursor.Feed.EXPENSE, 7)).kind())
+                .isEqualTo(Cursor.Feed.EXPENSE);
+    }
+
+    @Test
+    void noActivityCursorIsTheFirstPageAndItIsPastTheNewestDateAnItemCanHave() {
+        assertThat(Cursor.decodeFeed(null)).isEqualTo(Cursor.FIRST_FEED_PAGE);
+        assertThat(Cursor.FIRST_FEED_PAGE.at().day()).isEqualTo(Dates.LATEST.plusDays(1));
+    }
+
+    @Test
+    void ofItemsCreatedAtTheSameMomentThePaymentIsNewerAndTheIdBoundsFollowFromIt() {
+        Cursor.Dated at = new Cursor.Dated(20_000, 5, 42);
+        Cursor.Feed afterAPayment = new Cursor.Feed(at, Cursor.Feed.PAYMENT);
+        Cursor.Feed afterAnExpense = new Cursor.Feed(at, Cursor.Feed.EXPENSE);
+
+        assertThat(afterAPayment.idBound(Cursor.Feed.PAYMENT)).as("older payments of that moment").isEqualTo(42);
+        assertThat(afterAPayment.idBound(Cursor.Feed.EXPENSE)).as("every expense of that moment is older")
+                .isEqualTo(Long.MAX_VALUE);
+        assertThat(afterAnExpense.idBound(Cursor.Feed.EXPENSE)).as("older expenses of that moment").isEqualTo(42);
+        assertThat(afterAnExpense.idBound(Cursor.Feed.PAYMENT)).as("no payment of that moment is older").isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"v1:5", "v2:20000:1:10", "v3:", "v3:20000:1:1", "v3:20000:1:1:10:5", "v3:0:1:1:10",
+            "v3:20000:0:1:10", "v3:20000:1:1:0", "v3:20000:1:-1:10", "v3:20000:1:2:10", "v3:20000:1:01:10",
+            "v3:20000:1:+1:10", "v3:20000:1: 1:10", "v3:20000:1:x:10", "v3:20000:1:1:x", "v3:020000:1:1:10",
+            "v3:20000:1:1:99999999999999999999"})
+    void anActivityCursorThatIsNotACanonicalDateTimeKindAndIdIsRefused(String payload) {
+        assertThatThrownBy(() -> Cursor.decodeFeed(encoded(payload)))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("That page cursor isn't valid.");
+    }
+
+    @Test
+    void anActivityCursorOutsideTheDateWindowOrFarInTheFutureIsRefused() {
+        long year2200 = LocalDate.of(2200, 1, 1).toEpochDay() * 86_400_000_000L;
+
+        for (String payload : new String[] {"v3:" + Dates.EARLIEST.minusDays(1).toEpochDay() + ":1:0:1",
+                "v3:" + Dates.LATEST.plusDays(1).toEpochDay() + ":1:0:1", "v3:20000:" + (year2200 + 1) + ":0:1"}) {
+            assertThatThrownBy(() -> Cursor.decodeFeed(encoded(payload))).as(payload).isInstanceOf(InvalidRequestException.class);
+        }
+        assertThat(Cursor.decodeFeed(encoded("v3:" + Dates.LATEST.toEpochDay() + ":" + year2200 + ":1:1")).at().day())
                 .isEqualTo(Dates.LATEST);
     }
 }

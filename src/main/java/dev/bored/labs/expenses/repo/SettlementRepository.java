@@ -1,6 +1,7 @@
 package dev.bored.labs.expenses.repo;
 
 import dev.bored.labs.expenses.domain.Settlement;
+import dev.bored.labs.expenses.logic.PairwiseDebts.Edge;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -49,6 +50,46 @@ public interface SettlementRepository extends Repository<Settlement, Long> {
             order by s.settledOn desc, s.createdAt desc, s.id desc""")
     List<SettlementRow> findPage(@Param("ownerSub") UUID ownerSub, @Param("groupId") Long groupId, @Param("day") LocalDate day,
                                  @Param("created") Instant created, @Param("id") long id, Limit limit);
+
+    /**
+     * A payment as the activity feed shows it.
+     *
+     * @param id      the internal id, used only to page
+     * @param groupId the public id of the group
+     * @param fromId  the public id of the person who paid
+     * @param toId    the public id of the person who received the payment
+     */
+    record FeedPayment(long id, UUID publicId, UUID groupId, String groupName, String currency, long amountMinor,
+                       UUID fromId, String fromName, UUID toId, String toName, LocalDate date, Instant createdAt) {
+    }
+
+    /**
+     * Up to {@code limit} payments of all the owner's groups that come before a position, newest first. The position is
+     * a date, a time of creation and an id: a payment of the same date and time comes before it only when its id is
+     * below {@code id}.
+     */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.SettlementRepository$FeedPayment(s.id, s.publicId, g.publicId, g.name,
+                g.currency, s.amountMinor, f.publicId, f.name, t.publicId, t.name, s.settledOn, s.createdAt)
+            from Settlement s
+            join ExpenseGroup g on g.ownerSub = s.ownerSub and g.id = s.groupId
+            join Person f on f.ownerSub = s.ownerSub and f.id = s.fromPerson
+            join Person t on t.ownerSub = s.ownerSub and t.id = s.toPerson
+            where s.ownerSub = :ownerSub
+              and (s.settledOn < :day
+                   or (s.settledOn = :day and s.createdAt < :created)
+                   or (s.settledOn = :day and s.createdAt = :created and s.id < :id))
+            order by s.settledOn desc, s.createdAt desc, s.id desc""")
+    List<FeedPayment> findFeed(@Param("ownerSub") UUID ownerSub, @Param("day") LocalDate day,
+                               @Param("created") Instant created, @Param("id") long id, Limit limit);
+
+    /** The payments of the group as shrinking debts, grouped by pair: A paying B 100 is a debt of -100 of A to B. */
+    @Query("""
+            select new dev.bored.labs.expenses.logic.PairwiseDebts$Edge(s.fromPerson, s.toPerson, -sum(s.amountMinor))
+            from Settlement s
+            where s.ownerSub = :ownerSub and s.groupId = :groupId
+            group by s.fromPerson, s.toPerson""")
+    List<Edge> findPaymentEdges(@Param("ownerSub") UUID ownerSub, @Param("groupId") Long groupId);
 
     boolean existsByOwnerSubAndGroupId(UUID ownerSub, Long groupId);
 

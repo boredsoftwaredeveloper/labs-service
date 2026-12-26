@@ -71,6 +71,7 @@ class IdorIT extends AbstractIntegrationTest {
     private static List<GroupCall> groupCalls() {
         return List.of(
                 new GroupCall("GET /groups/{id}", id -> get(API + "/groups/" + id)),
+                new GroupCall("GET /groups/{id}/balances", id -> get(API + "/groups/" + id + "/balances")),
                 new GroupCall("PUT /groups/{id}", id -> put(API + "/groups/" + id)
                         .contentType(MediaType.APPLICATION_JSON).content(GROUP_BODY)),
                 new GroupCall("DELETE /groups/{id}", id -> delete(API + "/groups/" + id)),

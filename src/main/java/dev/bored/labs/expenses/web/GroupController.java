@@ -1,11 +1,13 @@
 package dev.bored.labs.expenses.web;
 
 import dev.bored.labs.common.security.Caller;
+import dev.bored.labs.expenses.service.BalanceService;
 import dev.bored.labs.expenses.service.GroupService;
 import dev.bored.labs.expenses.web.Dtos.GroupCreateRequest;
 import dev.bored.labs.expenses.web.Dtos.GroupDetailDto;
 import dev.bored.labs.expenses.web.Dtos.GroupPage;
 import dev.bored.labs.expenses.web.Dtos.GroupUpdateRequest;
+import dev.bored.labs.expenses.web.ExpenseDtos.GroupBalancesDto;
 import jakarta.validation.Valid;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +29,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class GroupController {
 
     private final GroupService groups;
+    private final BalanceService balances;
 
     @GetMapping
     public GroupPage list(@RequestParam(required = false) Integer limit, @RequestParam(required = false) String before) {
@@ -42,6 +45,11 @@ public class GroupController {
     @GetMapping("/{groupId}")
     public GroupDetailDto get(@PathVariable UUID groupId) {
         return groups.get(Caller.current().sub(), groupId);
+    }
+
+    @GetMapping("/{groupId}/balances")
+    public GroupBalancesDto balances(@PathVariable UUID groupId) {
+        return balances.balances(Caller.current().sub(), groupId);
     }
 
     @PutMapping("/{groupId}")

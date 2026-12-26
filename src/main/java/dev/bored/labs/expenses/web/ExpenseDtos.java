@@ -10,12 +10,13 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * The request and response shapes of the expenses and payments of the contract
+ * The request and response shapes of the expenses, payments, balances and activity of the contract
  * ({@code docs/api/hisab-barabar-v1.openapi.yaml}). Money is a {@code Long} that must be present, because a missing
  * number must not turn into 0. A date is a {@code String} in a request: the JSON mapper would also read a timestamp, an
  * array and a plain number as a date, so {@code Dates} reads it. The mapper leaves null properties out, so the ones the
@@ -94,5 +95,36 @@ public final class ExpenseDtos {
 
     public record SettlementPage(
             List<SettlementDto> items, @JsonInclude(JsonInclude.Include.ALWAYS) String nextBefore) {
+    }
+
+    public record MemberBalanceDto(UUID personId, long netMinor) {
+    }
+
+    /** {@code fromPersonId} pays {@code toPersonId}. */
+    public record TransferDto(UUID fromPersonId, UUID toPersonId, long amountMinor) {
+    }
+
+    public record GroupBalancesDto(
+            String currency, List<MemberBalanceDto> balances, List<TransferDto> simplified, List<TransferDto> original) {
+    }
+
+    public enum ActivityType {
+        EXPENSE, PAYMENT
+    }
+
+    public record PersonRef(UUID personId, String name) {
+    }
+
+    public record ActivityItem(
+            ActivityType type, UUID id, UUID groupId, String groupName, String currency,
+            @JsonInclude(JsonInclude.Include.ALWAYS) String description,
+            long amountMinor, PersonRef paidBy,
+            @JsonInclude(JsonInclude.Include.ALWAYS) PersonRef to,
+            LocalDate date, Instant createdAt,
+            @JsonInclude(JsonInclude.Include.ALWAYS) Long myPositionMinor) {
+    }
+
+    public record ActivityPage(
+            List<ActivityItem> items, @JsonInclude(JsonInclude.Include.ALWAYS) String nextBefore) {
     }
 }
