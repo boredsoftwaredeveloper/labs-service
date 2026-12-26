@@ -30,8 +30,8 @@ class GuestServiceTest {
     private static final String NOT_MEMBER = "Everyone named must be a member of the group.";
     private static final String OVER = "That is more than guest mode allows.";
 
-    private final GuestService service = new GuestService(
-            new Limits(200, 50, 30, 5_000, 1_000, 2_000, 16_384, new Limits.Guest(131_072, 15, 5, 15, 150, 75)));
+    private final GuestService service = new GuestService(new Limits(200, 50, 30, 5_000, 1_000, 2_000, 16_384, 131_072,
+            new Limits.Guest(131_072, 15, 5, 15, 150, 75)));
 
     private static GuestOwed owed(String ref, long minor) {
         return new GuestOwed(ref, minor);

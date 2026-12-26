@@ -29,6 +29,9 @@ public interface PersonRepository extends Repository<Person, Long> {
     /** Up to {@code limit} people with an id below {@code before}, newest first. */
     List<Person> findByOwnerSubAndIdLessThanOrderByIdDesc(UUID ownerSub, Long before, Limit limit);
 
+    /** Every person of the owner, oldest first. */
+    List<Person> findAllByOwnerSubOrderByIdAsc(UUID ownerSub);
+
     /** Every person of the owner with a net balance per currency, oldest person first, zero balances included. */
     @Query("""
             select new dev.bored.labs.expenses.repo.PersonRepository$BalanceRow(p.publicId, g.currency, coalesce(sum(n.netMinor), 0L))
@@ -44,6 +47,9 @@ public interface PersonRepository extends Repository<Person, Long> {
     long countByOwnerSub(UUID ownerSub);
 
     <S extends Person> S save(S person);
+
+    /** The ids come from a sequence, so the rows are inserted in batches. */
+    <S extends Person> Iterable<S> saveAll(Iterable<S> people);
 
     void delete(Person person);
 }

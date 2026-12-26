@@ -22,6 +22,9 @@ public interface GroupRepository extends Repository<ExpenseGroup, Long> {
 
     Optional<ExpenseGroup> findByOwnerSubAndPublicId(UUID ownerSub, UUID publicId);
 
+    /** Every group of the owner, oldest first. */
+    List<ExpenseGroup> findAllByOwnerSubOrderByIdAsc(UUID ownerSub);
+
     long countByOwnerSub(UUID ownerSub);
 
     /**
@@ -79,6 +82,9 @@ public interface GroupRepository extends Repository<ExpenseGroup, Long> {
     List<GroupRow> findPage(@Param("ownerSub") UUID ownerSub, @Param("before") long before, Limit limit);
 
     <S extends ExpenseGroup> S save(S group);
+
+    /** The ids come from a sequence, so the rows are inserted in batches. */
+    <S extends ExpenseGroup> Iterable<S> saveAll(Iterable<S> groups);
 
     /** Writes now, so the new {@code version} is known before the transaction ends. */
     <S extends ExpenseGroup> S saveAndFlush(S group);

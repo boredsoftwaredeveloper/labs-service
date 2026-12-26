@@ -43,9 +43,10 @@ public final class ExpenseDtos {
         List<SplitRequest> splits();
     }
 
+    /** One participant of an expense; an export carries the same shape, so a missing value is written as null. */
     public record SplitRequest(
             @NotNull UUID personId,
-            @Min(0) @Max(Money.MAX_MINOR) Long value) {
+            @JsonInclude(JsonInclude.Include.ALWAYS) @Min(0) @Max(Money.MAX_MINOR) Long value) {
     }
 
     public record ExpenseRequest(

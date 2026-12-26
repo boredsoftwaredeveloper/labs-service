@@ -91,6 +91,27 @@ public interface SettlementRepository extends Repository<Settlement, Long> {
             group by s.fromPerson, s.toPerson""")
     List<Edge> findPaymentEdges(@Param("ownerSub") UUID ownerSub, @Param("groupId") Long groupId);
 
+    /**
+     * A payment as an export carries it.
+     *
+     * @param groupId the internal id of the group, used only to sort the payments into groups
+     * @param from    the public id of the person who paid
+     * @param to      the public id of the person who received the payment
+     */
+    record ExportPayment(long groupId, UUID from, UUID to, long amountMinor, LocalDate date) {
+    }
+
+    /** All the owner's payments, oldest first: by group, date, time of creation and id, which an import keeps. */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.SettlementRepository$ExportPayment(s.groupId, f.publicId, t.publicId,
+                s.amountMinor, s.settledOn)
+            from Settlement s
+            join Person f on f.ownerSub = s.ownerSub and f.id = s.fromPerson
+            join Person t on t.ownerSub = s.ownerSub and t.id = s.toPerson
+            where s.ownerSub = :ownerSub
+            order by s.groupId, s.settledOn, s.createdAt, s.id""")
+    List<ExportPayment> findAllForExport(@Param("ownerSub") UUID ownerSub);
+
     boolean existsByOwnerSubAndGroupId(UUID ownerSub, Long groupId);
 
     /** True when the person sent or received a payment of the group. */
@@ -100,6 +121,9 @@ public interface SettlementRepository extends Repository<Settlement, Long> {
     boolean existsInvolving(@Param("ownerSub") UUID ownerSub, @Param("groupId") Long groupId, @Param("personId") long personId);
 
     <S extends Settlement> S save(S settlement);
+
+    /** The ids come from a sequence, so the rows are inserted in batches. */
+    <S extends Settlement> Iterable<S> saveAll(Iterable<S> settlements);
 
     void delete(Settlement settlement);
 }

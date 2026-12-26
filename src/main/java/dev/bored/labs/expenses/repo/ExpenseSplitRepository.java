@@ -32,6 +32,14 @@ public interface ExpenseSplitRepository extends Repository<ExpenseSplit, Expense
             order by s.expenseId, s.position""")
     List<SplitRow> findRows(@Param("ownerSub") UUID ownerSub, @Param("expenseIds") Collection<Long> expenseIds);
 
+    /** The participants of all the owner's expenses, in the order they were sent. */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.ExpenseSplitRepository$SplitRow(s.expenseId, p.publicId, s.splitValue, s.owedMinor)
+            from ExpenseSplit s join Person p on p.ownerSub = s.ownerSub and p.id = s.personId
+            where s.ownerSub = :ownerSub
+            order by s.expenseId, s.position""")
+    List<SplitRow> findAllRows(@Param("ownerSub") UUID ownerSub);
+
     /** What each member of the group owes each other member through the expenses the other paid, grouped by pair. */
     @Query("""
             select new dev.bored.labs.expenses.logic.PairwiseDebts$Edge(s.personId, e.paidBy, sum(s.owedMinor))

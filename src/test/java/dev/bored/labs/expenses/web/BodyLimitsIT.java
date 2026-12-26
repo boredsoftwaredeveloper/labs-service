@@ -25,6 +25,7 @@ class BodyLimitsIT extends AbstractIntegrationTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int GUEST_LIMIT = 131_072;
+    private static final int IMPORT_LIMIT = 131_072;
     private static final String TOO_LARGE = "The request is too large.";
 
     /** A valid guest split padded with an unknown property to exactly this many bytes. */
@@ -63,6 +64,32 @@ class BodyLimitsIT extends AbstractIntegrationTest {
 
         mvc.perform(post(API + "/people").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"Ben\",\"padding\":\"" + padding + "\"}"))
+                .andExpect(status().isPayloadTooLarge())
+                .andExpect(jsonPath("$.message").value(TOO_LARGE));
+    }
+
+    @Test
+    void anImportBodyOfExactlyTheImportLimitIsAcceptedAndOneByteMoreIsRefused() throws Exception {
+        UUID sub = UUID.randomUUID();
+        String head = "{\"format\":\"LedgerExport\",\"formatVersion\":1,\"people\":[],\"groups\":[],\"padding\":\"";
+        String tail = "\"}";
+        String atTheLimit = head + "x".repeat(IMPORT_LIMIT - head.length() - tail.length()) + tail;
+        assertThat(atTheLimit.getBytes(StandardCharsets.UTF_8)).hasSize(IMPORT_LIMIT);
+
+        mvc.perform(post(API + "/import").with(as(sub)).contentType(MediaType.APPLICATION_JSON).content(atTheLimit))
+                .andExpect(status().isCreated());
+        mvc.perform(post(API + "/import").with(as(sub)).contentType(MediaType.APPLICATION_JSON).content(atTheLimit + " "))
+                .andExpect(status().isPayloadTooLarge())
+                .andExpect(jsonPath("$.message").value(TOO_LARGE));
+    }
+
+    @Test
+    void theImportLimitBelongsToTheImportRouteAlone() throws Exception {
+        UUID sub = UUID.randomUUID();
+        String padding = "x".repeat(20_000);
+
+        mvc.perform(post(API + "/groups").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Goa\",\"currency\":\"INR\",\"padding\":\"" + padding + "\"}"))
                 .andExpect(status().isPayloadTooLarge())
                 .andExpect(jsonPath("$.message").value(TOO_LARGE));
     }

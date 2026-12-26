@@ -59,5 +59,27 @@ public interface LedgerOwnerRepository extends Repository<LedgerOwner, UUID> {
             from LedgerOwner o where o.ownerSub = :ownerSub""")
     Counts countExpensesAndSettlements(@Param("ownerSub") UUID ownerSub, @Param("groupId") Long groupId);
 
+    /**
+     * Everything the account holds, for the limits of an import.
+     *
+     * @param selfId the internal id of the owner's own person
+     */
+    record Holdings(long selfId, long people, long groups, long expenses, long settlements) {
+    }
+
+    /** The owner's own person and the counts, read in one statement; the account's ledger has to exist. */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.LedgerOwnerRepository$Holdings(
+                (select me.id from Person me where me.ownerSub = :ownerSub and me.self = true),
+                (select count(p) from Person p where p.ownerSub = :ownerSub),
+                (select count(g) from ExpenseGroup g where g.ownerSub = :ownerSub),
+                (select count(e) from Expense e where e.ownerSub = :ownerSub),
+                (select count(s) from Settlement s where s.ownerSub = :ownerSub))
+            from LedgerOwner o where o.ownerSub = :ownerSub""")
+    Holdings findHoldings(@Param("ownerSub") UUID ownerSub);
+
     <S extends LedgerOwner> S saveAndFlush(S owner);
+
+    /** Everything the account owns goes with it: the database removes the rest. */
+    void delete(LedgerOwner owner);
 }

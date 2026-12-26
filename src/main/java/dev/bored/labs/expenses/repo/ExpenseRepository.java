@@ -85,11 +85,34 @@ public interface ExpenseRepository extends Repository<Expense, Long> {
     List<FeedExpense> findFeed(@Param("ownerSub") UUID ownerSub, @Param("day") LocalDate day,
                                @Param("created") Instant created, @Param("id") long id, Limit limit);
 
+    /**
+     * An expense as an export carries it.
+     *
+     * @param id      the internal id, used to match the splits
+     * @param groupId the internal id of the group, used only to sort the expenses into groups
+     * @param paidBy  the public id of the person who paid
+     */
+    record ExportExpense(long id, long groupId, String description, long amountMinor, UUID paidBy, SplitType splitType,
+                         LocalDate date) {
+    }
+
+    /** All the owner's expenses, oldest first: by group, date, time of creation and id, which an import keeps. */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.ExpenseRepository$ExportExpense(e.id, e.groupId, e.description,
+                e.amountMinor, p.publicId, e.splitType, e.expenseDate)
+            from Expense e join Person p on p.ownerSub = e.ownerSub and p.id = e.paidBy
+            where e.ownerSub = :ownerSub
+            order by e.groupId, e.expenseDate, e.createdAt, e.id""")
+    List<ExportExpense> findAllForExport(@Param("ownerSub") UUID ownerSub);
+
     boolean existsByOwnerSubAndGroupId(UUID ownerSub, Long groupId);
 
     boolean existsByOwnerSubAndGroupIdAndPaidBy(UUID ownerSub, Long groupId, long paidBy);
 
     <S extends Expense> S save(S expense);
+
+    /** The ids come from a sequence, so the rows are inserted in batches. */
+    <S extends Expense> Iterable<S> saveAll(Iterable<S> expenses);
 
     /** The splits go with it: the database removes them. */
     void delete(Expense expense);

@@ -120,4 +120,25 @@ final class Problems {
     static InvalidRequestException overGuestLimits() {
         return new InvalidRequestException("That is more than guest mode allows.");
     }
+
+    static InvalidRequestException notALedgerExport() {
+        return new InvalidRequestException("This is not a LedgerExport document of version 1.");
+    }
+
+    static InvalidRequestException importOverLimits() {
+        return new InvalidRequestException("The document holds more than one account can hold.");
+    }
+
+    static InvalidRequestException importIdTwice() {
+        return new InvalidRequestException("Each person of the document needs an id of their own.");
+    }
+
+    static InvalidRequestException importSelfTwice() {
+        return new InvalidRequestException("Only one person can be marked as the owner.");
+    }
+
+    /** What the account would hold after the import, which is more than it may: {@code what} is people, groups and so on. */
+    static ConflictException importPastLimit(int limit, String what) {
+        return new ConflictException("The import would take the account past %d %s.".formatted(limit, what));
+    }
 }

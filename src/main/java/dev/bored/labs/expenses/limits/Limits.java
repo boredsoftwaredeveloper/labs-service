@@ -14,6 +14,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param expensesPerGroup    expenses one group can hold
  * @param settlementsPerOwner payments an account can hold, across its groups
  * @param maxBodyBytes        size of a request body
+ * @param maxImportBodyBytes  size of the body of an import, which carries a whole ledger
  * @param guest               what the anonymous calculators accept
  */
 @ConfigurationProperties("labs.expenses.limits")
@@ -25,6 +26,7 @@ public record Limits(
         @DefaultValue("1000") int expensesPerGroup,
         @DefaultValue("2000") int settlementsPerOwner,
         @DefaultValue("16384") int maxBodyBytes,
+        @DefaultValue("131072") int maxImportBodyBytes,
         @DefaultValue Guest guest) {
 
     /**

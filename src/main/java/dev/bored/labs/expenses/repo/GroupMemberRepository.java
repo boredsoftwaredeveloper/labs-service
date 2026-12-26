@@ -22,6 +22,23 @@ public interface GroupMemberRepository extends Repository<GroupMember, GroupMemb
 
     boolean existsByOwnerSubAndPersonId(UUID ownerSub, Long personId);
 
+    /**
+     * A person's place in a group, as an export carries it.
+     *
+     * @param groupId  the internal id of the group, used only to sort the members into groups
+     * @param personId the public id of the person
+     */
+    record MemberLink(long groupId, UUID personId) {
+    }
+
+    /** Who is in which group, for all the owner's groups: by group, then the oldest person first. */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.GroupMemberRepository$MemberLink(m.groupId, p.publicId)
+            from GroupMember m join Person p on p.ownerSub = m.ownerSub and p.id = m.personId
+            where m.ownerSub = :ownerSub
+            order by m.groupId, p.id""")
+    List<MemberLink> findAllLinks(@Param("ownerSub") UUID ownerSub);
+
     /** The members of a group with their names and balances, oldest person first. */
     @Query("""
             select new dev.bored.labs.expenses.repo.GroupMemberRepository$MemberRow(p.id, p.publicId, p.name, p.self, coalesce(n.netMinor, 0L))
