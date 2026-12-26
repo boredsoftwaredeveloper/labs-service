@@ -60,6 +60,19 @@ class BodySizeLimitFilterTest {
         assertThat(chain.getRequest()).as("the request must not go on").isNull();
     }
 
+    /** A body at the limit of the route goes on, one byte more is refused. */
+    private void assertLimitOf(String path, int limit) throws Exception {
+        MockFilterChain atTheLimit = new MockFilterChain();
+        MockFilterChain overTheLimit = new MockFilterChain();
+
+        run(request("POST", path, bytes(limit)), atTheLimit);
+        MockHttpServletResponse refused = run(request("POST", path, bytes(limit + 1)), overTheLimit);
+
+        assertThat(atTheLimit.getRequest()).as(path + " at " + limit).isNotNull();
+        assertThat(refused.getStatus()).as(path + " over " + limit).isEqualTo(413);
+        assertThat(overTheLimit.getRequest()).as(path + " over " + limit).isNull();
+    }
+
     /** A request that never declares a length, like a chunked one, and counts the bytes read from its body. */
     private static final class ChunkedRequest extends MockHttpServletRequest {
 
@@ -200,12 +213,10 @@ class BodySizeLimitFilterTest {
     }
 
     @Test
-    void requestsThatHaveNoBodyOrAreOutsideTheFeatureAreLeftAlone() throws Exception {
+    void requestsWithoutABodyAreLeftAlone() throws Exception {
         for (MockHttpServletRequest request : new MockHttpServletRequest[] {
                 request("GET", PATH, bytes(LIMIT + 1)),
-                request("DELETE", PATH + "/7c9e2d41", bytes(LIMIT + 1)),
-                request("POST", "/api/v1/apps", bytes(LIMIT + 1)),
-                request("POST", "/api/v1/expenses", bytes(LIMIT + 1))}) {
+                request("DELETE", PATH + "/7c9e2d41", bytes(LIMIT + 1))}) {
             MockFilterChain chain = new MockFilterChain();
 
             MockHttpServletResponse response = run(request, chain);
@@ -213,6 +224,28 @@ class BodySizeLimitFilterTest {
             assertThat(response.getStatus()).as(request.getRequestURI()).isEqualTo(200);
             assertThat(chain.getRequest()).as(request.getRequestURI()).isSameAs(request);
         }
+    }
+
+    @Test
+    void everyPostAndPutIsLimitedWhateverItsPath() throws Exception {
+        for (String method : new String[] {"POST", "PUT"}) {
+            for (String path : new String[] {"/api/v1/apps", "/api/v1/expenses", "/anything"}) {
+                MockFilterChain chain = new MockFilterChain();
+
+                MockHttpServletResponse response = run(request(method, path, bytes(LIMIT + 1)), chain);
+
+                assertThat(response.getStatus()).as(method + " " + path).isEqualTo(413);
+                assertThat(chain.getRequest()).as(method + " " + path).isNull();
+            }
+        }
+    }
+
+    @Test
+    void aPathSpelledWithEscapesGetsTheLimitOfTheRouteItReaches() throws Exception {
+        assertLimitOf("/api/v1/%65xpenses/people", LIMIT);
+        assertLimitOf("/api/v1/%65xpenses/guest/compute", GUEST_LIMIT);
+        assertLimitOf("/api/v1/expenses/%67uest/compute", GUEST_LIMIT);
+        assertLimitOf("/api/v1/expenses/%69mport", IMPORT_LIMIT);
     }
 
     @Test
