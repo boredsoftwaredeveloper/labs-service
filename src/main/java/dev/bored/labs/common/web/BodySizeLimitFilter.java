@@ -16,8 +16,12 @@ import java.io.InputStreamReader;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.PathContainer;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.ServletRequestPathUtils;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
  * Refuses request bodies over the limit of their route with a 413 before anything parses them: the guest calculators
@@ -26,28 +30,31 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * byte more than the limit itself (so a chunked body or a lying header cannot slip through) and hands the bytes on to
  * the rest of the chain. It runs after Spring Security, so a request without a valid token never gets its body read,
  * except where the route is public.
+ *
+ * <p>Every POST and PUT is limited, whatever its path, so a path the filter does not recognise can only get the smaller
+ * limit, never none. The route is matched on the decoded path, the way Spring Security and the controllers match it, so
+ * an escaped spelling such as {@code /api/v1/%65xpenses/import} gets the limit of the route it reaches.</p>
  */
 @Component
 @RequiredArgsConstructor
 public class BodySizeLimitFilter extends OncePerRequestFilter {
 
-    private static final String PREFIX = "/api/v1/expenses/";
-    private static final String GUEST_PREFIX = PREFIX + "guest/";
-    private static final String IMPORT_PATH = PREFIX + "import";
+    // The routes as Spring Security and the controllers match them (decoded): /api/v1/%65xpenses/guest/compute is the same call.
+    private static final PathPattern GUEST = PathPatternParser.defaultInstance.parse("/api/v1/expenses/guest/**");
+    private static final PathPattern IMPORT = PathPatternParser.defaultInstance.parse("/api/v1/expenses/import");
 
     private final Limits limits;
     private final JsonErrors errors;
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        boolean mayHaveBody = HttpMethod.POST.matches(request.getMethod()) || HttpMethod.PUT.matches(request.getMethod());
-        return !mayHaveBody || !request.getRequestURI().startsWith(PREFIX);
+        return !HttpMethod.POST.matches(request.getMethod()) && !HttpMethod.PUT.matches(request.getMethod());
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        int max = maxBytes(request.getRequestURI());
+        int max = maxBytes(request);
         if (request.getContentLengthLong() > max) {
             tooLarge(request, response);
             return;
@@ -60,11 +67,12 @@ public class BodySizeLimitFilter extends OncePerRequestFilter {
         chain.doFilter(new ReplayedRequest(request, body), response);
     }
 
-    private int maxBytes(String path) {
-        if (path.startsWith(GUEST_PREFIX)) {
+    private int maxBytes(HttpServletRequest request) {
+        PathContainer path = ServletRequestPathUtils.parseAndCache(request).pathWithinApplication();
+        if (GUEST.matches(path)) {
             return limits.guest().maxBodyBytes();
         }
-        return path.equals(IMPORT_PATH) ? limits.maxImportBodyBytes() : limits.maxBodyBytes();
+        return IMPORT.matches(path) ? limits.maxImportBodyBytes() : limits.maxBodyBytes();
     }
 
     private void tooLarge(HttpServletRequest request, HttpServletResponse response) throws IOException {
