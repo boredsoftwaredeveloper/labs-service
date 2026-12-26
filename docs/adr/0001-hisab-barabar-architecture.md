@@ -76,10 +76,9 @@ emails only present results. The wire contract is the OpenAPI file above, bindin
 A guest gets every feature that needs no identity. The browser stores the guest's ledger and calls two anonymous,
 stateless endpoints for every number: `POST /guest/split` (owed amounts of one expense) and `POST /guest/compute` (balances,
 simplified debts and totals of a whole ledger). There is no Redis, no session and no stored guest data. The calls carry
-opaque client-chosen refs and amounts, never names, emails or descriptions, and bodies are never logged. Each call is capped
-(128 KB body, which a full ledger of the other caps needs with room to spare: 15 people, 5 groups, 150 expenses of four
-people and 75 payments with UUID refs measure about 62 KB; 15 people, 5 groups, 15 members per group, 150 expenses and 75
-settlements per ledger). The gateway adds a
+opaque client-chosen refs and amounts, never names, emails or descriptions, and bodies are never logged. Each call is capped:
+128 KB body (a ledger at the other caps, with UUID refs and four people to an expense, measures about 62 KB), 15 people,
+5 groups, 15 members per group, 150 expenses and 75 settlements per ledger. The gateway adds a
 per-IP rate limit and keeps the CSRF token and Origin checks. After signing in, "Keep my guest data" posts the ledger to
 `POST /import`, which revalidates it fully, with fresh ids and caps, keeps the optional contact emails the guest typed (E1)
 and has its own 128 KB body limit. Guests cannot send email or create share links.
