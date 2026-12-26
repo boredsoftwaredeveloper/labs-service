@@ -30,6 +30,8 @@ gpr.key=<a personal access token with read:packages>
 | `SUPABASE_DB_HOST` | `localhost` | Postgres host. In production the Supabase pooler, `aws-1-ap-southeast-2.pooler.supabase.com` (port `5432`), set in the deploy step |
 | `DB_USER` | `labs` | Database login. In production `labs_svc.<project ref>` (the pooler form of the `labs_svc` role), set once on the Cloud Run service |
 | `DB_PASSWORD` | empty | Database password. In production the Secret Manager secret `LABS_DB_PASSWORD`, bound in the deploy step |
+| `DB_SSL_MODE` | `verify-full` | Checks the database server's certificate and host name against the bundled Supabase root CA. `disable` is for a local Postgres without TLS (the `local` profile sets it); `require` encrypts without checking and is the way back in production |
+| `DB_SSL_ROOT_CERT` | `certs/supabase-ca.crt` | The Supabase Root 2021 CA: a public certificate (no private key), copied into the image. SHA-256 `807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa`; valid until 2031-04-26, so replace it before then. Same file as auth-service's |
 
 ## Security model
 

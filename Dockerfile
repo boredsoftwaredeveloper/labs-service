@@ -29,6 +29,8 @@ WORKDIR /app
 
 RUN groupadd -r spring && useradd -r -g spring -u 1001 spring
 COPY --from=build --chown=spring:spring /app/build/libs/*.jar app.jar
+# Supabase root CA (public certificate) so the database connection can use sslmode=verify-full.
+COPY --chown=spring:spring certs/supabase-ca.crt certs/supabase-ca.crt
 USER spring
 
 # Cap heap at 75% of container memory and use SerialGC for low-memory containers.

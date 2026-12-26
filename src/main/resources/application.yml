@@ -13,9 +13,11 @@ spring:
     mapper:
       allow-coercion-of-scalars: false
 
-  # One shared Postgres (Supabase), one schema per feature (e.g. "expenses"); the schema is named on each entity.
+  # One shared Postgres (Supabase), one schema per feature (e.g. "expenses"); the schema is named on each entity. The
+  # connection verifies the server certificate and host name against the bundled Supabase root CA; use the `local`
+  # profile (or DB_SSL_MODE=disable) for a local Postgres without TLS.
   datasource:
-    url: jdbc:postgresql://${SUPABASE_DB_HOST:localhost}:${SUPABASE_DB_PORT:5432}/${SUPABASE_DB_NAME:postgres}?sslmode=${DB_SSL_MODE:require}
+    url: jdbc:postgresql://${SUPABASE_DB_HOST:localhost}:${SUPABASE_DB_PORT:5432}/${SUPABASE_DB_NAME:postgres}?sslmode=${DB_SSL_MODE:verify-full}&sslrootcert=${DB_SSL_ROOT_CERT:certs/supabase-ca.crt}
     username: ${DB_USER:labs}
     password: ${DB_PASSWORD:}
     driver-class-name: org.postgresql.Driver
