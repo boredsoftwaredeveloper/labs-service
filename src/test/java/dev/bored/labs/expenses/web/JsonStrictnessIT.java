@@ -3,6 +3,7 @@ package dev.bored.labs.expenses.web;
 import static dev.bored.labs.support.Tokens.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -19,8 +20,8 @@ import org.springframework.test.web.servlet.ResultActions;
 
 /**
  * The JSON of the whole API is strict about numbers: Spring's defaults would read {@code 10.5} as 10, {@code "100"} as
- * 100 and {@code 1e2} as 100, which is how money gets corrupted. The group's {@code version} is the integer of the
- * requests that exist at this point; the expense endpoints repeat these cases for amounts and dates.
+ * 100 and {@code 1e2} as 100, which is how money gets corrupted. The group's {@code version} and the money numbers of
+ * the expense and payment requests are the integers this is checked on; the dates are checked with the expenses.
  */
 class JsonStrictnessIT extends AbstractIntegrationTest {
 
@@ -61,5 +62,34 @@ class JsonStrictnessIT extends AbstractIntegrationTest {
         rename("0").andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
 
         assertThat(theGroup().get("name").asText()).isEqualTo("Renamed");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"10.5", "100.0", "1e2", "1E2", "\"100\"", "\" 100\"", "true", "[100]", "1000000000000000000000"})
+    void aMoneyNumberThatIsNotAnIntegerIsRefusedInEveryRequestThatTakesOneAndNothingIsStored(String number) throws Exception {
+        UUID self = selfPerson(sub);
+        UUID other = UUID.randomUUID();
+        String head = "{\"description\":\"Dinner\",\"paidByPersonId\":\"" + self + "\",\"date\":\"2026-12-22\",";
+        String amount = head + "\"amountMinor\":" + number + ",\"splitType\":\"EQUAL\",\"splits\":[{\"personId\":\"" + self + "\"}]}";
+        String value = head + "\"amountMinor\":100,\"splitType\":\"EXACT\",\"splits\":[{\"personId\":\"" + self
+                + "\",\"value\":" + number + "}]}";
+        String payment = "{\"fromPersonId\":\"" + other + "\",\"toPersonId\":\"" + self + "\",\"amountMinor\":" + number
+                + ",\"date\":\"2026-12-25\"}";
+
+        for (String body : new String[] {amount, value}) {
+            mvc.perform(post(API + "/groups/" + group + "/expenses").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value(UNREADABLE));
+        }
+        mvc.perform(post(API + "/groups/" + group + "/settlements").with(as(sub)).contentType(MediaType.APPLICATION_JSON)
+                        .content(payment))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(UNREADABLE));
+
+        assertThat(jdbc.sql("SELECT count(*) FROM expenses.expense WHERE owner_sub = :sub").param("sub", sub)
+                .query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("SELECT count(*) FROM expenses.settlement WHERE owner_sub = :sub").param("sub", sub)
+                .query(Long.class).single()).isZero();
     }
 }

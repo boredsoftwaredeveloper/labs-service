@@ -24,7 +24,7 @@ class BodySizeLimitFilterTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final BodySizeLimitFilter filter =
-            new BodySizeLimitFilter(new Limits(200, 50, 30, LIMIT), new JsonErrors(mapper));
+            new BodySizeLimitFilter(new Limits(200, 50, 30, 5_000, 1_000, 2_000, LIMIT), new JsonErrors(mapper));
 
     private static byte[] bytes(int length) {
         return "x".repeat(length).getBytes(StandardCharsets.UTF_8);

@@ -1,5 +1,6 @@
 package dev.bored.labs.expenses.service;
 
+import dev.bored.common.exception.InvalidRequestException;
 import dev.bored.common.exception.NotFoundException;
 import dev.bored.labs.common.web.ConflictException;
 
@@ -62,5 +63,37 @@ final class Problems {
 
     static ConflictException memberHasActivity() {
         return new ConflictException("The person still has expenses or payments in this group.");
+    }
+
+    static NotFoundException expenseNotFound() {
+        return new NotFoundException("That expense does not exist.");
+    }
+
+    static NotFoundException settlementNotFound() {
+        return new NotFoundException("That settlement does not exist.");
+    }
+
+    static ConflictException expensesLimit(int limit) {
+        return new ConflictException("The account already holds %d expenses.".formatted(limit));
+    }
+
+    static ConflictException groupExpensesLimit(int limit) {
+        return new ConflictException("The group already holds %d expenses.".formatted(limit));
+    }
+
+    static ConflictException settlementsLimit(int limit) {
+        return new ConflictException("The account already holds %d settlements.".formatted(limit));
+    }
+
+    static InvalidRequestException personNotInGroup() {
+        return new InvalidRequestException("Everyone named must be a member of the group.");
+    }
+
+    static InvalidRequestException duplicateParticipant() {
+        return new InvalidRequestException("Each person can appear only once in the split.");
+    }
+
+    static InvalidRequestException paymentToSelf() {
+        return new InvalidRequestException("A payment needs two different people.");
     }
 }

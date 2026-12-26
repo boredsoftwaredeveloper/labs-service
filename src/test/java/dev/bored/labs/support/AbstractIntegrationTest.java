@@ -100,4 +100,25 @@ public abstract class AbstractIntegrationTest {
                 .andExpect(MockMvcResultMatchers.status().isCreated());
         return UUID.fromString(json(created).get("id").asText());
     }
+
+    /** The public id of this account's own person record (the first call creates the ledger). */
+    protected UUID selfPerson(UUID sub) throws Exception {
+        ResultActions me = mvc.perform(MockMvcRequestBuilders.get(API + "/me").with(Tokens.as(sub)))
+                .andExpect(MockMvcResultMatchers.status().isOk());
+        return UUID.fromString(json(me).get("selfPersonId").asText());
+    }
+
+    /** Adds an expense through the API as this account and returns the answer. */
+    protected JsonNode addExpense(UUID sub, UUID group, String body) throws Exception {
+        return json(mvc.perform(MockMvcRequestBuilders.post(API + "/groups/" + group + "/expenses").with(Tokens.as(sub))
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(MockMvcResultMatchers.status().isCreated()));
+    }
+
+    /** Records a payment through the API as this account and returns the answer. */
+    protected JsonNode addSettlement(UUID sub, UUID group, String body) throws Exception {
+        return json(mvc.perform(MockMvcRequestBuilders.post(API + "/groups/" + group + "/settlements").with(Tokens.as(sub))
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(MockMvcResultMatchers.status().isCreated()));
+    }
 }

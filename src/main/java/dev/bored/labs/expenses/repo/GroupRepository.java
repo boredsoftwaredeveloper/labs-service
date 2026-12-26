@@ -24,6 +24,25 @@ public interface GroupRepository extends Repository<ExpenseGroup, Long> {
 
     long countByOwnerSub(UUID ownerSub);
 
+    /**
+     * One member of a group, as a write needs to know who is in it. A group without members has one row, with no person.
+     *
+     * @param groupId  the internal id of the group
+     * @param personId the internal id of the member
+     */
+    record ContextRow(long groupId, Long personId, UUID personPublicId) {
+    }
+
+    /** The group, with one row for each of its members (oldest person first); empty when there is no such group. */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.GroupRepository$ContextRow(g.id, p.id, p.publicId)
+            from ExpenseGroup g
+            left join GroupMember m on m.ownerSub = g.ownerSub and m.groupId = g.id
+            left join Person p on p.ownerSub = m.ownerSub and p.id = m.personId
+            where g.ownerSub = :ownerSub and g.publicId = :groupId
+            order by p.id""")
+    List<ContextRow> findContext(@Param("ownerSub") UUID ownerSub, @Param("groupId") UUID groupId);
+
     /** Up to {@code limit} groups with an id below {@code before}, newest first. */
     @Query("""
             select new dev.bored.labs.expenses.repo.GroupRepository$GroupRow(g.id, g.publicId, g.name, g.currency,

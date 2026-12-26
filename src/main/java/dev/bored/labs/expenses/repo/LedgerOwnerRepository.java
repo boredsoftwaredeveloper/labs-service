@@ -40,5 +40,24 @@ public interface LedgerOwnerRepository extends Repository<LedgerOwner, UUID> {
             where o.ownerSub = :ownerSub""")
     Optional<MeRow> findMe(@Param("ownerSub") UUID ownerSub);
 
+    /**
+     * How much the account holds, for the limits.
+     *
+     * @param accountExpenses    the expenses of the whole account
+     * @param groupExpenses      the expenses of one group
+     * @param accountSettlements the payments of the whole account
+     */
+    record Counts(long accountExpenses, long groupExpenses, long accountSettlements) {
+    }
+
+    /** The counts, read in one statement; the account's ledger has to exist. */
+    @Query("""
+            select new dev.bored.labs.expenses.repo.LedgerOwnerRepository$Counts(
+                (select count(e) from Expense e where e.ownerSub = :ownerSub),
+                (select count(x) from Expense x where x.ownerSub = :ownerSub and x.groupId = :groupId),
+                (select count(s) from Settlement s where s.ownerSub = :ownerSub))
+            from LedgerOwner o where o.ownerSub = :ownerSub""")
+    Counts countExpensesAndSettlements(@Param("ownerSub") UUID ownerSub, @Param("groupId") Long groupId);
+
     <S extends LedgerOwner> S saveAndFlush(S owner);
 }
